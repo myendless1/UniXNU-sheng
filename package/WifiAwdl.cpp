@@ -324,7 +324,9 @@ void onAwdlStateChanged(const struct nw_wifi_awdl_status *status) {
 }
 
 void onAwdlBtCoexChanged(int ch6_active) {
+#ifndef SHENG_NO_BLUETOOTH
   if (sheng_bt_set_awdl_coex) sheng_bt_set_awdl_coex(ch6_active);
+#endif
 }
 
 void onAwdlActionRx(const struct nw_wifi_awdl_action_meta *meta,

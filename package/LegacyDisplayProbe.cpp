@@ -705,7 +705,9 @@ void native_legacy_display_late_probe(void) {
     if (sheng_camera_probe) sheng_camera_probe();
     native_touch_probe();
     sheng_wifi_probe();
+#ifndef SHENG_NO_BLUETOOTH
     if (sheng_bluetooth_probe) sheng_bluetooth_probe();
+#endif
     if (sheng_usb_probe) sheng_usb_probe();
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     if (sheng_ethernet_probe) sheng_ethernet_probe();

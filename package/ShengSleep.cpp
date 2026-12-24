@@ -155,7 +155,9 @@ IOReturn sleepWake(void *, void *, natural_t message, IOService *, void *, vm_si
     case kIOMessageSystemWillSleep: {
         __atomic_store_n(&sheng_system_sleeping, 1u, __ATOMIC_RELEASE);
         if (sheng_audio_sleep_quiesce) sheng_audio_sleep_quiesce();
+#ifndef SHENG_NO_BLUETOOTH
         if (sheng_bt_sleep_quiesce) sheng_bt_sleep_quiesce();
+#endif
         if (sheng_gpu_sleep_quiesce) sheng_gpu_sleep_quiesce();
         if (sheng_cpufreq_sleep_quiesce) sheng_cpufreq_sleep_quiesce();
         if (sheng_wifi_awdl_sleep_quiesce) sheng_wifi_awdl_sleep_quiesce();

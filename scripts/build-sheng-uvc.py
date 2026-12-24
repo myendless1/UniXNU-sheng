@@ -84,7 +84,7 @@ _PORT_IOSVC_DECLS = [
 
 def emit_uvc_abi_header(fixture, out_path: Path):
     header = (
-        "// Generated from scripts/usb-uvc-26C5035r.json; opaque IOUSBHostFamily ABI only.\n"
+        "// Generated from the selected USB UVC fixture; opaque IOUSBHostFamily ABI only.\n"
         "#pragma once\n"
         "#include <IOKit/IOService.h>\n"
         "#include <IOKit/IOMemoryDescriptor.h>\n"
@@ -173,8 +173,8 @@ def verify_uvc_object(fixture, obj_path: Path, slide: int, object_symbols, objec
 
 
 def build_virtual_uvc(device, tree, cam_dir, abi_sha256, compile_cpp, triple, sdk, llvm_dir,
-                      slide, object_symbols, object_vtable, discriminator, require):
-    fixture = json.loads((device / "scripts/usb-uvc-26C5035r.json").read_text())
+                      slide, object_symbols, object_vtable, discriminator, require, *, build):
+    fixture = json.loads((device / f"scripts/usb-uvc-{build}.json").read_text())
     require(fixture["kernelcache_sha256"] == abi_sha256, "Virtual UVC fixture matches kernelcache SHA-256")
 
     out = tree / "build/sheng-uvc"

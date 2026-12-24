@@ -3,7 +3,7 @@
 the constructor's branch to the original C2 and the inherited swap_submit vtable entry.
 
 usage: check-legacy27-binds.py KERNEL [ABI]; ABI defaults to legacy-display-24A446.json (iPadOS 27), and
-legacy-display-26C5035r.json checks a macOS 27.3 kernel."""
+legacy-display-26C5035r.json or legacy-display-26C62.json checks a macOS 27.3 kernel."""
 import json, struct, subprocess, sys
 from pathlib import Path
 SERIES = Path(__file__).resolve().parents[2]
@@ -34,7 +34,25 @@ def through(va):
     return va
 alloc = sym['_native_legacy_display_allocate']
 c2 = int(abi['bindings']['__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass'], 16) + cs
-targets = [through(int(i.op_str.lstrip('#'), 16)) for i in md.disasm(read(alloc, 0x60), alloc) if i.mnemonic == 'bl']
+# Allocation may tail-call a derived constructor instead of inlining it.
+# Follow only named constructors reached from the allocator, never adjacent code.
+ctors = {sym[name] for variant in ('C1', 'C2') for args in ('Ev', 'EPK11OSMetaClass')
+         if (name := '__ZN19NativeLegacyDisplay' + variant + args) in sym}
+pending, seen, targets = [alloc], set(), []
+while pending:
+    start = pending.pop()
+    if start in seen:
+        continue
+    seen.add(start)
+    end = min((a for a in sym.values() if a > start), default=start + 0x100)
+    for i in md.disasm(read(start, min(end - start, 0x100)), start):
+        if i.mnemonic in ('bl', 'b'):
+            target = through(int(i.op_str.lstrip('#'), 16))
+            targets.append(target)
+            if target in ctors:
+                pending.append(target)
+        if i.mnemonic in ('b', 'br', 'ret', 'retaa', 'retab'):
+            break
 ok = c2 in targets
 print('constructor branch', [hex(t) for t in targets], 'want', hex(c2), 'OK' if ok else 'BAD')
 fix = {}
