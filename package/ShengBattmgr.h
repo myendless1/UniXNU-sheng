@@ -46,6 +46,14 @@ extern "C" {
 #define SHENG_AC_DEBOUNCE_STEP_MS 500u
 #define SHENG_AC_DEBOUNCE_MIN_STEP_MS 450u
 #define SHENG_AC_DEBOUNCE_CONFIRMS 2u
+#define SHENG_BATT_FAST_MS_DEFAULT 2000u
+#define SHENG_BATT_FAST_MS_MIN 500u
+#define SHENG_BATT_FAST_MS_MAX 60000u
+
+static inline int sheng_batt_fast_ms_valid(uint32_t ms)
+{
+    return ms == 0u || (ms >= SHENG_BATT_FAST_MS_MIN && ms <= SHENG_BATT_FAST_MS_MAX);
+}
 
 /* The fields one refresh reads, in order (at most 64: valid has a bit per field). */
 enum {
@@ -63,7 +71,7 @@ typedef struct {
     int32_t value[BmFields];
     uint64_t valid;               /* bit per field in the latest refresh */
     uint64_t charge_known;        /* last successful status/USB-online readings survive transient errors */
-    uint8_t cursor, in_flight, enabled, slow_due;
+    uint8_t cursor, in_flight, enabled, slow_due, fast_cycle;
     uint32_t cycles_done, responses, notifications, errors, timeouts, ignored;
     uint32_t refresh_wanted;      /* a notification asked for a new cycle while one ran */
     int last_timeout;             /* the field the last timeout skipped, -1 none */
@@ -134,7 +142,7 @@ typedef struct {
 } ShengAcDebounce;
 
 enum {BmAcDebounceStable = 0, BmAcDebouncePending = 1};
-enum {BmIgnored = 0, BmAnswer = 1, BmCycleDone = 2, BmNotified = 3, BmEnabled = 4};
+enum {BmIgnored = 0, BmAnswer = 1, BmCycleDone = 2, BmNotified = 3, BmEnabled = 4, BmFastDone = 5};
 
 void sheng_battmgr_init(ShengBattmgr *b);
 /* Queue the latest cover state. Calls are serialized by the battery work loop. */
@@ -153,6 +161,8 @@ int sheng_battmgr_busy(const ShengBattmgr *b);
 uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES]);
 /* Starts a refresh cycle (no effect while one runs: it is remembered and runs after). slow: also the fields that hardly change. */
 void sheng_battmgr_refresh(ShengBattmgr *b, int slow);
+/* Starts a lightweight 2-field refresh cycle (BmVoltage + BmCurrent only) when idle; ignored if a cycle or request is active. */
+void sheng_battmgr_refresh_fast(ShengBattmgr *b);
 /* The next request: the latest keyboard state, charge-limit suspend write, a due input current limit, or the running cycle's next
  * field; 0 when nothing is to be sent now (one in flight, or nothing due). */
 uint32_t sheng_battmgr_next(ShengBattmgr *b, uint8_t out[SHENG_BATTMGR_REQUEST_BYTES]);

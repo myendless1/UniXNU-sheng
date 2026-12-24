@@ -826,6 +826,127 @@ int main(void)
         board_answers = 0;
     }
 
+    /* Lightweight 2-property fast voltage/current polling (BmVoltage + BmCurrent only):
+     * - validates interval bounds (0 or 500..60000 ms)
+     * - sends ONLY OP_BATTERY_GET prop 7 and prop 9, returns BmFastDone without bumping cycles_done
+     * - updates discharging and charging current signs while preserving other snapshot fields
+     * - ignored while a full cycle is running
+     * - queues notifications / full refresh and SMART_CHG read-back cleanly across fast_cycle
+     * - recovers cleanly from a timeout mid-fast-cycle */
+    {
+        CHECK(sheng_batt_fast_ms_valid(0u));
+        CHECK(sheng_batt_fast_ms_valid(SHENG_BATT_FAST_MS_MIN));
+        CHECK(sheng_batt_fast_ms_valid(SHENG_BATT_FAST_MS_DEFAULT));
+        CHECK(sheng_batt_fast_ms_valid(SHENG_BATT_FAST_MS_MAX));
+        CHECK(!sheng_batt_fast_ms_valid(1u));
+        CHECK(!sheng_batt_fast_ms_valid(SHENG_BATT_FAST_MS_MIN - 1u));
+        CHECK(!sheng_batt_fast_ms_valid(SHENG_BATT_FAST_MS_MAX + 1u));
+        CHECK(!sheng_batt_fast_ms_valid(0xffffffffu));
+
+        board_answers = 1;
+        board[SHENG_BATTMGR_SMART_CHG] = 0;
+        smart_chg_set_count = 0; smart_chg_set_result = 0;
+        smart_chg_nav_ok = 1; smart_chg_global_ok = 1;
+        smart_chg_mode_disable_clears = 1; smart_chg_zero_clears = 1;
+        battery[0] = 2; battery[1] = 1; battery[2] = 1; battery[4] = 6400; battery[5] = 96;
+        battery[7] = 3900000; battery[9] = 500000; battery[13] = 3100;
+        usb[0] = 0; usb[6] = 0; usb[7] = 0;
+        sheng_battmgr_init(&b);
+        sheng_battmgr_refresh(&b, 1);
+        run_cycle(&b);
+        CHECK(b.cycles_done == 1);
+
+        /* 1. Fast cycle sends ONLY prop 7 (BmVoltage) and prop 9 (BmCurrent) and updates snapshot signs. */
+        memset(asked_battery, 0, sizeof asked_battery);
+        memset(asked_usb, 0, sizeof asked_usb);
+        battery[7] = 3842000; battery[9] = 1234000;  /* discharging: -1234 mA */
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(b.fast_cycle == 1);
+        CHECK(sheng_battmgr_next(&b, request) == 24 &&
+              le32(request + 8) == SHENG_BATTMGR_OP_BATTERY_GET && le32(request + 16) == 7);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        CHECK(sheng_battmgr_next(&b, request) == 24 &&
+              le32(request + 8) == SHENG_BATTMGR_OP_BATTERY_GET && le32(request + 16) == 9);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmFastDone);
+        CHECK(!b.fast_cycle && b.cycles_done == 1 && sheng_battmgr_next(&b, request) == 0);
+        for (unsigned p = 0; p < 24; ++p)
+            CHECK(asked_battery[p] == ((p == 7 || p == 9) ? 1u : 0u));
+        for (unsigned p = 0; p < 8; ++p)
+            CHECK(asked_usb[p] == 0u);
+        sheng_battmgr_snapshot(&b, &s);
+        CHECK(s.voltage_mv == 3842 && s.current_ma == -1234 && s.percent == 64 && s.temperature == 3100);
+
+        /* Charging sign flip via fast cycle: -3456000 uA -> +3456 mA. */
+        battery[7] = 4321000; battery[9] = -3456000;
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(sheng_battmgr_next(&b, request) == 24); answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        CHECK(sheng_battmgr_next(&b, request) == 24); answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmFastDone);
+        sheng_battmgr_snapshot(&b, &s);
+        CHECK(s.voltage_mv == 4321 && s.current_ma == 3456 && b.cycles_done == 1);
+
+        /* 2. Calling refresh_fast while a full cycle is running is a no-op. */
+        sheng_battmgr_refresh(&b, 0);
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(!b.fast_cycle && run_cycle(&b) == BmFields - 8 && b.cycles_done == 2);
+
+        /* 3. ADSP notification arriving mid-fast-cycle queues a full cycle that starts immediately on BmFastDone. */
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 16) == 7);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        uint8_t fast_note[16];
+        put32(fast_note, SHENG_BATTMGR_OWNER);
+        put32(fast_note + 4, SHENG_BATTMGR_TYPE_NOTIFY);
+        put32(fast_note + 8, SHENG_BATTMGR_OP_NOTIFICATION);
+        put32(fast_note + 12, 0x80);
+        CHECK(sheng_battmgr_receive(&b, fast_note, 16) == BmNotified && b.refresh_wanted == 1 && b.fast_cycle == 1);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 16) == 9);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmFastDone);
+        CHECK(!b.fast_cycle && !b.refresh_wanted && b.cursor == 0 && b.cycles_done == 2);
+        CHECK(run_cycle(&b) == BmFields - 8 && b.cycles_done == 3);
+
+        /* 4. SMART_CHG write queued mid-fast-cycle schedules a full read-back verification right after BmFastDone. */
+        usb[0] = 1; usb[6] = 6; usb[7] = 6; battery[0] = 1;
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 16) == 7);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        sheng_battmgr_set_charge_limit(&b, 80);
+        CHECK(sheng_battmgr_next(&b, request) == 24 &&
+              le32(request + 8) == SHENG_BATTMGR_OP_BOARD_SET && le32(request + 16) == SHENG_BATTMGR_SMART_CHG);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer &&
+              b.suspend_verify_pending == 1 && b.refresh_wanted == 1 && b.fast_cycle == 1);
+        CHECK(sheng_battmgr_next(&b, request) == 24 &&
+              le32(request + 8) == SHENG_BATTMGR_OP_BATTERY_GET && le32(request + 16) == 9);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmFastDone && !b.fast_cycle && b.cursor == 0);
+        run_cycle(&b);
+        CHECK(b.charge_suspended_by_us == 1 && b.smart_chg_applied_pct == 80 && !b.charge_limit_faulted);
+        sheng_battmgr_set_charge_limit(&b, 0);
+        CHECK(sheng_battmgr_next(&b, request) == 24); answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        run_cycle(&b);
+        CHECK(b.charge_suspended_by_us == 0 && !b.charge_limit_faulted);
+
+        /* 5. Timeout on BmCurrent cleanly ends fast_cycle without bumping cycles_done or wedging state. */
+        const uint32_t cycles_before = b.cycles_done;
+        sheng_battmgr_refresh_fast(&b);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 16) == 7);
+        answer(request, reply);
+        CHECK(sheng_battmgr_receive(&b, reply, 24) == BmAnswer);
+        CHECK(sheng_battmgr_next(&b, request) == 24 && le32(request + 16) == 9);
+        sheng_battmgr_timeout(&b);
+        CHECK(!b.fast_cycle && b.cycles_done == cycles_before && sheng_battmgr_next(&b, request) == 0);
+        CHECK(((b.valid >> BmVoltage) & 1u) && !((b.valid >> BmCurrent) & 1u));
+        board_answers = 0;
+    }
+
     printf("PASS battery manager: %u checks\n", checks);
     return 0;
 }

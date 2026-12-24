@@ -45,6 +45,7 @@ extern "C" bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out) __a
 extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern "C" volatile uint32_t sheng_gpu_busy_pm __attribute__((weak_import));
 extern "C" {volatile int32_t sheng_battery_ac_connected = -1;}
+extern "C" {volatile uint32_t sheng_batt_fast_ms = SHENG_BATT_FAST_MS_DEFAULT;}
 
 extern "C" void sheng_touch_charger_changed(int) __attribute__((weak_import));
 extern "C" void qcom_dwc3_vbus(int) __attribute__((weak_import));
@@ -97,8 +98,9 @@ namespace {
 volatile int gKeyboardAttached = -1;
 IOInterruptEventSource *volatile gKeyboardInbox;
 volatile uint32_t gPanReenablePending = 0;
+volatile uint32_t gFastPollConfigChanged = 0;
 constexpr uint32_t kRequestMs = 2000, kRefreshMs = 60000, kRefreshChgMs = 10000, kRefreshChgLowSocMs = 8000,
-                   kRefreshChgOffMs = 20000, kSlowEvery = 10, kRing = 16, kMessage = 560,
+                   kRefreshChgOffMs = 20000, kFastPanelOffCheckMs = 5000, kSlowEvery = 10, kRing = 16, kMessage = 560,
                    kDefaultUcsiDelayMs = 100, kPanInitialDelayMs = 20, kPanRetryDelayMs = 1000,
                    kPanMaxAttempts = 5, kDpRoleSwapDelayMs = 1500, kDpRoleSwapRetryMs = 500,
                    kDpRoleSwapMaxRetries = 16;
@@ -121,7 +123,8 @@ const ShengChargeCrypto kChargeCrypto = {chargeRandom, chargeHmac};
 class ShengBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(ShengBattery)
     IOWorkLoop *loop = nullptr;
-    IOTimerEventSource *request = nullptr, *refresh = nullptr;
+    IOTimerEventSource *request = nullptr, *refresh = nullptr, *fastTimer = nullptr;
+    bool fastArmed = false;
     IOInterruptEventSource *inbox = nullptr;
     IOSimpleLock *ringLock = nullptr;
     struct {uint32_t length; uint8_t data[kMessage];} ring[kRing];
@@ -874,6 +877,79 @@ class ShengBattery : public IOPMPowerSource {
         }
 #endif
         updateStatus();
+        updateFastTimer(false);
+    }
+    void publishFast() {
+        if (!published) return;
+        ShengBatterySnapshot s;
+        sheng_battmgr_snapshot(&bm, &s);
+        if ((bm.valid >> BmVoltage) & 1u) {
+            const unsigned mv = (unsigned)(s.voltage_mv > 0 ? s.voltage_mv : 0);
+            setVoltage(mv);
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)mv, 32)) {
+                setProperty(kIOPMPSVoltageKey, n);
+                n->release();
+            }
+            native_battery_stats[2] = s.voltage_mv;
+        }
+        if ((bm.valid >> BmCurrent) & 1u) {
+            setAmperage(s.current_ma);
+            number("InstantAmperage", s.current_ma);
+            if (OSNumber *n = OSNumber::withNumber((unsigned long long)(int64_t)s.current_ma, 32)) {
+                setProperty(kIOPMPSAmperageKey, n);
+                setProperty("InstantAmperage", n);
+                n->release();
+            }
+            native_battery_stats[3] = s.current_ma;
+            native_battery_raw[6] = bm.value[BmCurrent];
+        }
+        native_battery_raw[7] = (int32_t)(bm.valid & 0xffffffffu);
+        native_battery_raw[8] = bm.last_timeout;
+    }
+    void updateFastTimer(bool kickNow) {
+        if (!fastTimer) return;
+        const uint32_t ms = __atomic_load_n(&sheng_batt_fast_ms, __ATOMIC_ACQUIRE);
+        const bool shouldRun = wasUp && published && !systemSleeping && ms != 0u;
+        if (!shouldRun) {
+            if (fastArmed) {
+                fastArmed = false;
+                fastTimer->cancelTimeout();
+            }
+            return;
+        }
+        const bool panelOff = (&native_legacy_panel_off &&
+                               __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
+        if (panelOff) {
+            fastArmed = true;
+            fastTimer->setTimeoutMS(kFastPanelOffCheckMs);
+            return;
+        }
+        if (kickNow && !auth.pending) {
+            sheng_battmgr_refresh_fast(&bm);
+            pump();
+        }
+        fastArmed = true;
+        fastTimer->setTimeoutMS(ms);
+    }
+    static void fastAction(OSObject *owner, IOTimerEventSource *sender) {
+        ShengBattery *self = OSDynamicCast(ShengBattery, owner);
+        if (!self) return;
+        self->fastArmed = false;
+        const uint32_t ms = __atomic_load_n(&sheng_batt_fast_ms, __ATOMIC_ACQUIRE);
+        if (!self->wasUp || !self->published || self->systemSleeping || ms == 0u) return;
+        const bool panelOff = (&native_legacy_panel_off &&
+                               __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
+        if (panelOff) {
+            self->fastArmed = true;
+            sender->setTimeoutMS(kFastPanelOffCheckMs);
+            return;
+        }
+        if (!self->auth.pending) {
+            sheng_battmgr_refresh_fast(&self->bm);
+            self->pump();
+        }
+        self->fastArmed = true;
+        sender->setTimeoutMS(ms);
     }
     void counters() {
         native_battery_stats[6] = (int32_t)bm.cycles_done;
@@ -904,6 +980,8 @@ class ShengBattery : public IOPMPowerSource {
                     type = bm.value[BmRealType];
                 sheng_charge_auth_observe(&auth, bm.value[BmUsbOnline], type, chargeNowMs());
             }
+        } else if (result == BmFastDone) {
+            publishFast();
         }
         pump();
         counters();
@@ -932,6 +1010,8 @@ class ShengBattery : public IOPMPowerSource {
                 self->acDebounceArmed = false;
                 if (self->chargeThermalTimer) self->chargeThermalTimer->cancelTimeout();
                 self->chargeThermalArmed = false;
+                if (self->fastTimer) self->fastTimer->cancelTimeout();
+                self->fastArmed = false;
                 self->lastCtMs = 0;
                 sheng_ct_init(&self->chargeThermal);
                 self->acDebounce.drop_pending = 0; self->acDebounce.confirms = 0;
@@ -982,6 +1062,8 @@ class ShengBattery : public IOPMPowerSource {
                 self->acDebounceArmed = false;
                 if (self->chargeThermalTimer) self->chargeThermalTimer->cancelTimeout();
                 self->chargeThermalArmed = false;
+                if (self->fastTimer) self->fastTimer->cancelTimeout();
+                self->fastArmed = false;
                 self->lastCtMs = 0;
                 sheng_ct_init(&self->chargeThermal);
                 self->acDebounce.drop_pending = 0; self->acDebounce.confirms = 0;
@@ -996,6 +1078,7 @@ class ShengBattery : public IOPMPowerSource {
         if (__atomic_exchange_n(&self->sleepPending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = true;
             self->updateChargeThermalTimer(false);
+            self->updateFastTimer(false);
         }
         if (__atomic_exchange_n(&self->wakePending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = false;
@@ -1011,11 +1094,15 @@ class ShengBattery : public IOPMPowerSource {
                 sheng_battmgr_refresh(&self->bm, 1);
                 self->observeCable();
                 self->updateChargeThermalTimer(self->lastExternal == 1);
+                self->updateFastTimer(false);
                 self->pump();
                 self->refresh->setTimeoutMS(self->refreshIntervalMs());
             }
         }
 #endif
+        if (__atomic_exchange_n(&gFastPollConfigChanged, 0u, __ATOMIC_ACQ_REL)) {
+            self->updateFastTimer(true);
+        }
         if (__atomic_exchange_n(&gPanReenablePending, 0u, __ATOMIC_ACQ_REL)) {
             if (self->wasUp && sheng_dp_altmode_start && self->panTimer) {
                 self->panAcked = false;
@@ -1079,7 +1166,7 @@ class ShengBattery : public IOPMPowerSource {
                     self->authTimer->cancelTimeout();
                 }
             }
-            if (result == BmAnswer || result == BmCycleDone) self->request->cancelTimeout();
+            if (result == BmAnswer || result == BmCycleDone || result == BmFastDone) self->request->cancelTimeout();
             self->handle(result);
         }
     }
@@ -1090,8 +1177,11 @@ class ShengBattery : public IOPMPowerSource {
             sheng_charge_auth_timeout(&self->auth, chargeNowMs()); self->handle(BmAnswer); return;
         }
         const uint32_t before = self->bm.cycles_done;
+        const bool wasFast = self->bm.fast_cycle != 0;
         sheng_battmgr_timeout(&self->bm);
-        self->handle(self->bm.cycles_done != before ? BmCycleDone : BmAnswer);
+        const int res = self->bm.cycles_done != before ? BmCycleDone
+                      : (wasFast && !self->bm.fast_cycle) ? BmFastDone : BmAnswer;
+        self->handle(res);
     }
     static void refreshAction(OSObject *owner, IOTimerEventSource *sender) {
         ShengBattery *self = OSDynamicCast(ShengBattery, owner);
@@ -1132,21 +1222,29 @@ public:
         uint32_t dpUor = 1;
         PE_parse_boot_argn(kArgDpUor, &dpUor, sizeof dpUor);
         dpSwapEnabled = dpUor != 0;
+        static const char kArgBattFastMs[] SHENG_BAT_DC = "batt-fast-ms";
+        uint32_t fastMsArg = 0;
+        if (PE_parse_boot_argn(kArgBattFastMs, &fastMsArg, sizeof fastMsArg) &&
+            sheng_batt_fast_ms_valid(fastMsArg)) {
+            __atomic_store_n(&sheng_batt_fast_ms, fastMsArg, __ATOMIC_RELEASE);
+        }
         loop = IOWorkLoop::workLoop();
         ringLock = IOSimpleLockAlloc();
         inbox = IOInterruptEventSource::interruptEventSource(this, &ShengBattery::inboxAction);
         request = IOTimerEventSource::timerEventSource(this, &ShengBattery::requestAction);
         refresh = IOTimerEventSource::timerEventSource(this, &ShengBattery::refreshAction);
+        fastTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::fastAction);
         ucsiTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::ucsiTick);
         panTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::panAction);
         dpSwapTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::dpSwapAction);
         authTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::authAction);
         acDebounceTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::acDebounceAction);
         chargeThermalTimer = IOTimerEventSource::timerEventSource(this, &ShengBattery::chargeThermalAction);
-        if (!loop || !ringLock || !inbox || !request || !refresh || !ucsiTimer || !panTimer || !dpSwapTimer || !authTimer ||
+        if (!loop || !ringLock || !inbox || !request || !refresh || !fastTimer || !ucsiTimer || !panTimer || !dpSwapTimer || !authTimer ||
             !acDebounceTimer || !chargeThermalTimer ||
             loop->addEventSource(inbox) != kIOReturnSuccess ||
             loop->addEventSource(request) != kIOReturnSuccess || loop->addEventSource(refresh) != kIOReturnSuccess ||
+            loop->addEventSource(fastTimer) != kIOReturnSuccess ||
             loop->addEventSource(ucsiTimer) != kIOReturnSuccess || loop->addEventSource(panTimer) != kIOReturnSuccess ||
             loop->addEventSource(dpSwapTimer) != kIOReturnSuccess ||
             loop->addEventSource(authTimer) != kIOReturnSuccess ||
@@ -1194,6 +1292,13 @@ extern "C" void sheng_battery_keyboard_attached(int attached) {
 
 // Nonblocking poke when kern.unixnu_charge_limit changes at runtime so the work loop evaluates immediately.
 extern "C" void sheng_battery_charge_limit_refresh(void) {
+    IOInterruptEventSource *event = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE);
+    if (event) event->interruptOccurred(nullptr, nullptr, 0);
+}
+
+// Nonblocking poke when kern.unixnu_batt_fast_ms changes at runtime so the fast poll timer updates immediately.
+extern "C" void sheng_battery_fast_poll_refresh(void) {
+    __atomic_store_n(&gFastPollConfigChanged, 1u, __ATOMIC_RELEASE);
     IOInterruptEventSource *event = __atomic_load_n(&gKeyboardInbox, __ATOMIC_ACQUIRE);
     if (event) event->interruptOccurred(nullptr, nullptr, 0);
 }

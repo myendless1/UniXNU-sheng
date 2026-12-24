@@ -648,6 +648,7 @@ SYSCTL_PROC(_kern, OID_AUTO, unixnu_fingerprint, CTLTYPE_STRING | CTLFLAG_RD | C
             d_fp_status);
 
 #include "ShengPowerPolicy.h"
+#include "ShengBattmgr.h"
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
@@ -921,6 +922,25 @@ static int unixnu_charge_limit SYSCTL_HANDLER_ARGS {
 static const char d_charge_limit[] BDE_DC = "Opt-in battery charge limit percent (0=off, 60..95)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_charge_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, unixnu_charge_limit, "I",
             d_charge_limit);
+
+extern volatile uint32_t sheng_batt_fast_ms __attribute__((weak_import));
+extern void sheng_battery_fast_poll_refresh(void) __attribute__((weak_import));
+static int unixnu_batt_fast_ms SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&sheng_batt_fast_ms) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = (int)__atomic_load_n(&sheng_batt_fast_ms, __ATOMIC_ACQUIRE);
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  if (value < 0 || !sheng_batt_fast_ms_valid((uint32_t)value)) return EINVAL;
+  __atomic_store_n(&sheng_batt_fast_ms, (uint32_t)value, __ATOMIC_RELEASE);
+  if (sheng_battery_fast_poll_refresh) sheng_battery_fast_poll_refresh();
+  return 0;
+}
+static const char d_batt_fast_ms[] BDE_DC = "Fast battery voltage/current poll interval in ms (0=off, 500..60000)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_batt_fast_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+            unixnu_batt_fast_ms, "I", d_batt_fast_ms);
 
 static int unixnu_kb_backlight SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)

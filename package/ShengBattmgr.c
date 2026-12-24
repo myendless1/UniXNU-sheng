@@ -189,6 +189,10 @@ uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES])
 
 static void skip_to_wanted(ShengBattmgr *b)
 {
+    if (b->fast_cycle) {
+        while (b->cursor < BmFields && b->cursor != BmVoltage && b->cursor != BmCurrent) b->cursor++;
+        return;
+    }
     while (b->cursor < BmFields && kFields[b->cursor].slow && !b->slow_due) b->cursor++;
 }
 
@@ -201,7 +205,12 @@ static void advance(ShengBattmgr *b)
 
 void sheng_battmgr_refresh(ShengBattmgr *b, int slow)
 {
-    if (b->cursor != NO_CYCLE) {b->refresh_wanted = 1 + (slow != 0); return;}
+    if (b->cursor != NO_CYCLE) {
+        const uint32_t want = 1u + (slow != 0);
+        if (want > b->refresh_wanted) b->refresh_wanted = want;
+        return;
+    }
+    b->fast_cycle = 0;
     b->keyboard_tries = 0;  /* periodic cycles retry an unacknowledged state, at most three sends per cycle */
     b->thermal_tries = 0;
     b->fcc_tries = 0;
@@ -209,6 +218,15 @@ void sheng_battmgr_refresh(ShengBattmgr *b, int slow)
     b->cursor = 0;
     b->in_flight = 0;
     skip_to_wanted(b);
+}
+
+void sheng_battmgr_refresh_fast(ShengBattmgr *b)
+{
+    if (!b || b->cursor != NO_CYCLE || sheng_battmgr_busy(b)) return;
+    b->fast_cycle = 1;
+    b->slow_due = 0;
+    b->cursor = BmVoltage;
+    b->in_flight = 0;
 }
 
 uint32_t sheng_battmgr_next(ShengBattmgr *b, uint8_t out[SHENG_BATTMGR_REQUEST_BYTES])
@@ -428,20 +446,25 @@ static void check_charge_limit(ShengBattmgr *b)
     }
 }
 
-/* Ends the cycle when the cursor ran past the last field; starts the remembered one. Returns 1 when a cycle ended. */
+/* Ends the cycle when the cursor ran past the last field; starts the remembered one.
+ * Returns 0 if still running, BmCycleDone for a full cycle, or BmFastDone for a fast voltage/current cycle. */
 static int finish(ShengBattmgr *b)
 {
     if (b->cursor == NO_CYCLE || b->cursor < BmFields) return 0;
+    const int was_fast = b->fast_cycle != 0;
     b->cursor = NO_CYCLE;
-    b->cycles_done++;
-    check_limit(b);
-    check_charge_limit(b);
+    b->fast_cycle = 0;
+    if (!was_fast) {
+        b->cycles_done++;
+        check_limit(b);
+        check_charge_limit(b);
+    }
     if (b->refresh_wanted) {
         const int slow = b->refresh_wanted == 2;
         b->refresh_wanted = 0;
         sheng_battmgr_refresh(b, slow);
     }
-    return 1;
+    return was_fast ? BmFastDone : BmCycleDone;
 }
 
 void sheng_battmgr_timeout(ShengBattmgr *b)
@@ -513,9 +536,9 @@ int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length)
                 b->suspend_sets++;
                 if (matches_current) {
                     b->suspend_acked = sent;
-                    const int passed_field = b->cursor != NO_CYCLE && b->cursor > BmSmartChg;
+                    const int passed_field = b->cursor != NO_CYCLE && !b->fast_cycle && b->cursor > BmSmartChg;
                     b->suspend_verify_pending = passed_field ? 2 : 1;
-                    if (b->cursor == NO_CYCLE || passed_field)
+                    if (b->cursor == NO_CYCLE || b->fast_cycle || passed_field)
                         sheng_battmgr_refresh(b, 0);  /* read BmSmartChg back after this write */
                 } else {
                     b->suspend_acked = -1;
@@ -596,7 +619,8 @@ int sheng_battmgr_receive(ShengBattmgr *b, const uint8_t *data, uint32_t length)
         b->charge_known |= (UINT64_C(1) << b->cursor) & ((UINT64_C(1) << BmStatus) | (UINT64_C(1) << BmUsbOnline));
     }
     advance(b);
-    return finish(b) ? BmCycleDone : BmAnswer;
+    const int done = finish(b);
+    return done ? done : BmAnswer;
 }
 
 /* POWER_SUPPLY_USB_TYPE (unknown 0, SDP 1, DCP 2, CDP 3, ACA 4, C 5, PD 6, PD_DRP 7, PD_PPS 8) to the kIOPSFamilyCode values (the

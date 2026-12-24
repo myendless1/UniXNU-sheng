@@ -34,6 +34,12 @@ REQUIRED_BATTERY_TOKENS = (
     'setExternalChargeCapable(s.external && !s.charge_inhibited)',
     'BmSmartChg',
     'bm.smart_chg_mode',
+    'BmFastDone',
+    'sheng_battmgr_refresh_fast',
+    'sheng_batt_fast_ms',
+    'sheng_battery_fast_poll_refresh',
+    'kIOPMPSVoltageKey',
+    'kIOPMPSAmperageKey',
 )
 
 battery_src = (PACKAGE / 'ShengBattery.cpp').read_text()
