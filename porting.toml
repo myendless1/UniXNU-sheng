@@ -1776,6 +1776,11 @@ next_action = ["Measure PD/PPS and MiPPS input power, both charge pumps and batt
 
 [[area.evidence]]
 kind = "source"
+reference = "package/ShengBattery.cpp"
+result = "On 26C62 powerd continued reporting missing pack 0 during a 33-second pause of fast polling. The metadata-only child models the aggregate pack with ID 0 and the existing logical serial. Host checks cover publication and updates. Check IORegistry, powerd health persistence and charge reporting after booting a rebuilt kernel."
+
+[[area.evidence]]
+kind = "source"
 reference = "https://github.com/rponeawa/UniXNU-sheng/blob/4aac3f6d8eda279a9a24a135f4aa47ffcc13c10a/package/linux-log/charge.cpp"
 result = "Before loading ADSP, the charge reader resolves the active device tree's SDAM reboot-reason cell, writes bootloader value 2 to bits 7:1 at offset 0x48 with bit 0 preserved, and verifies readback. A failed check runs rebootbl. The image selects panic=5 and qcom_scm.download_mode=off."
 

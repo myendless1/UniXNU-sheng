@@ -120,6 +120,39 @@ void chargeHmac(const uint8_t *key, uint32_t keyBytes, const uint8_t *message, u
 const ShengChargeCrypto kChargeCrypto = {chargeRandom, chargeHmac};
 }
 
+#if defined(SHENG_MACOS_BATTERY_PACK)
+// powerd on 26C62 enumerates pack services by class and numeric ID. Keep
+// this metadata child separate from the single parent power source.
+namespace ShengPack {
+class AppleSmartBatteryPack final : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryPack)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
+
+static void publish(IOService *parent, AppleSmartBatteryPack *&pack,
+                    const OSSymbol *serial, OSDictionary *data) {
+    if (!serial || !data) return;
+    if (pack) {
+        pack->setProperty("BatteryData", data);
+        return;
+    }
+    auto *child = OSTypeAlloc(AppleSmartBatteryPack);
+    if (!child) return;
+    if (!child->init() || !child->setProperty("ID", 0ULL, 32) ||
+        !child->setProperty("Serial", serial) ||
+        !child->setProperty("BatteryData", data) || !child->attach(parent)) {
+        child->release();
+        return;
+    }
+    // The power source lives for the boot session and owns this reference.
+    pack = child;
+    child->registerService();
+}
+}
+#endif
+
+static constexpr char kShengBatterySerial[] = "SHENG-BAT-0001";
+
 class ShengBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(ShengBattery)
     IOWorkLoop *loop = nullptr;
@@ -137,6 +170,9 @@ class ShengBattery : public IOPMPowerSource {
     ShengAcDebounce acDebounce;
     IOTimerEventSource *acDebounceTimer = nullptr;
     bool acDebounceArmed = false;
+#if defined(SHENG_MACOS_BATTERY_PACK)
+    ShengPack::AppleSmartBatteryPack *pack = nullptr;
+#endif
     bool serialPublished = false, lastChargeFaulted = false, thermalBypassEnabled = true;
     uint8_t lastSmartChgMode = 0, lastSmartChgPct = 0;
     ShengBatteryThermalBypass thermalBypassState = {};
@@ -754,7 +790,7 @@ class ShengBattery : public IOPMPowerSource {
             setAdapterInfo(s.external ? (s.adapter_watts > 0 ? s.adapter_watts : 1) : 0);
         }
         if (!serialPublished) {
-            if (const OSSymbol *ser = OSSymbol::withCString("SHENG-BAT-0001")) {
+            if (const OSSymbol *ser = OSSymbol::withCString(kShengBatterySerial)) {
                 setSerial(const_cast<OSSymbol *>(ser));
                 ser->release();
                 serialPublished = true;
@@ -781,6 +817,19 @@ class ShengBattery : public IOPMPowerSource {
             putNum("CycleCount", s.cycles > 0 ? s.cycles : 0);
             putNum("PermanentFailureStatus", 0);
             putNum("StateOfCharge", s.percent);
+#if defined(SHENG_MACOS_BATTERY_PACK)
+            // Use the existing logical serial for one aggregate pack, not a
+            // hardware serial. Never advertise a second battery or a bank count.
+            if (s.present && s.charge_known && serialPublished) {
+                if (const OSSymbol *serial = OSSymbol::withCString(kShengBatterySerial)) {
+                    if (bdata->setObject("Serial", serial)) {
+                        ShengPack::publish(this, pack, serial, bdata);
+                        if (pack) number("BatteryPackCount", 1);
+                    }
+                    serial->release();
+                }
+            }
+#endif
             const OSSymbol *key = OSSymbol::withCString("BatteryData");
             if (key) setPSProperty(key, bdata);
             OSSafeReleaseNULL(key);
@@ -1131,7 +1180,8 @@ class ShengBattery : public IOPMPowerSource {
             }
             IOSimpleLockUnlock(self->ringLock);
             if (!length) break;
-            if (qcom_ucsi_receive && length >= 4 && (data[0] | data[1] << 8 | data[2] << 16 | (uint32_t)data[3] << 24) == 32779u) {
+            if (qcom_ucsi_receive && length >= 4 &&
+                ((uint32_t)data[0] | ((uint32_t)data[1] << 8) | ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24)) == 32779u) {
                 self->ucsiSend(qcom_ucsi_receive(data, length, self->ucsiOut));
                 self->observeCable();
                 self->pump();
