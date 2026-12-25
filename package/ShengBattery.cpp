@@ -139,7 +139,7 @@ static void publish(IOService *parent, AppleSmartBatteryPack *&pack,
     auto *child = OSTypeAlloc(AppleSmartBatteryPack);
     if (!child) return;
     if (!child->init() || !child->setProperty("ID", 0ULL, 32) ||
-        !child->setProperty("Serial", serial) ||
+        !child->setProperty("Serial", const_cast<OSSymbol *>(serial)) ||
         !child->setProperty("BatteryData", data) || !child->attach(parent)) {
         child->release();
         return;

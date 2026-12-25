@@ -11,8 +11,11 @@ end = src.index('#endif', begin)
 model = r"""
 #include <cassert>
 #include <cstring>
-struct OSSymbol {};
-struct OSDictionary {};
+struct OSObject {
+    virtual ~OSObject() = default;
+};
+struct OSSymbol : OSObject {};
+struct OSDictionary : OSObject {};
 static int fail, live, registrations;
 struct IOService {
     const OSSymbol *serial = nullptr;
@@ -27,17 +30,27 @@ struct IOService {
         assert(!strcmp(k,"ID") && !id && bits == 32);
         return hasID = fail != 2;
     }
-    bool setProperty(const char *k, const OSSymbol *v) {
-        assert(!strcmp(k,"Serial"));
-        if (fail == 3) return false;
-        serial = v;
-        return true;
+    bool setProperty(const char *, bool) {
+        assert(false && "const OSObject* silently converted to bool");
+        return false;
     }
-    bool setProperty(const char *k, OSDictionary *v) {
-        assert(!strcmp(k,"BatteryData"));
-        if (fail == 4) return false;
-        data = v;
-        return true;
+    bool setProperty(const char *k, OSObject *v) {
+        if (!strcmp(k, "Serial")) {
+            auto *sym = dynamic_cast<OSSymbol *>(v);
+            assert(sym != nullptr);
+            if (fail == 3) return false;
+            serial = sym;
+            return true;
+        }
+        if (!strcmp(k, "BatteryData")) {
+            auto *dict = dynamic_cast<OSDictionary *>(v);
+            assert(dict != nullptr);
+            if (fail == 4) return false;
+            data = dict;
+            return true;
+        }
+        assert(false && "unexpected property key");
+        return false;
     }
     bool attach(IOService *p) { provider = p; return fail != 5; }
     void registerService() {
