@@ -37,7 +37,12 @@ enum {
     SHENG_CPUFREQ_PANEL_PARK_OFF = 0u,
     SHENG_CPUFREQ_PANEL_PARK_ECORES = 1u,
     SHENG_CPUFREQ_PANEL_PARK_BOOT = 2u,
-    SHENG_CPUFREQ_PANEL_PARK_MAX = 2u
+    SHENG_CPUFREQ_PANEL_PARK_MAX = 2u,
+    SHENG_CPUFREQ_CPU_PROFILE_AUTO = 0u,
+    SHENG_CPUFREQ_CPU_PROFILE_NO_X3 = 1u,
+    SHENG_CPUFREQ_CPU_PROFILE_ALL_CORES = 2u,
+    SHENG_CPUFREQ_CPU_PROFILE_MAX = 2u,
+    SHENG_CPU_MASK_NO_X3 = 0x7fu
 };
 #define SHENG_CPUFREQ_PANEL_PARK_HOLD_NS UINT64_C(1000000000)
 
@@ -429,6 +434,28 @@ static inline uint32_t sheng_cpufreq_panel_off_rec_mask(
     return 0x01u;
 }
 
+/* Desired bright-screen recommended-core mask for cpu_profile + power_mode.
+ * Returns 0x7F (no Cortex-X3 / CPU7) when forced or when cpu_profile==AUTO in Low Power Mode. */
+static inline uint32_t sheng_cpufreq_bright_rec_mask(
+    uint32_t cpu_profile,
+    uint32_t power_mode,
+    uint32_t panel_off,
+    int sched_ready)
+{
+    if (!sched_ready || panel_off) return 0xffu;
+    if (cpu_profile == SHENG_CPUFREQ_CPU_PROFILE_NO_X3) return SHENG_CPU_MASK_NO_X3;
+    if (cpu_profile == SHENG_CPUFREQ_CPU_PROFILE_AUTO && power_mode == SHENG_CPUFREQ_PM_LOW_POWER)
+        return SHENG_CPU_MASK_NO_X3;
+    return 0xffu;
+}
+
+static inline int sheng_cpufreq_x3_parked(uint32_t cpu_profile, uint32_t power_mode, uint32_t panel_off)
+{
+    if (panel_off) return 0;
+    return (cpu_profile == SHENG_CPUFREQ_CPU_PROFILE_NO_X3) ||
+           (cpu_profile == SHENG_CPUFREQ_CPU_PROFILE_AUTO && power_mode == SHENG_CPUFREQ_PM_LOW_POWER);
+}
+
 // Versioned, fixed-width copy of the EPSS frequency LUT. Rows contain the exact
 // 32-bit MMIO value. A captured domain always contains all 40 rows;
 // duplicate_frequency_index marks the second row of the first adjacent equal-
@@ -462,6 +489,7 @@ size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity);
 size_t sheng_cpufreq_lut_snapshot_copy(void *out, size_t capacity);
 int sheng_cpufreq_bright_save_control(int set, int value);
 int sheng_cpufreq_panel_off_park_control(int set, int value);
+int sheng_cpufreq_cpu_profile_control(int set, int value);
 #ifdef __cplusplus
 }
 #endif

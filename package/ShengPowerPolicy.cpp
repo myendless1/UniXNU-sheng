@@ -156,6 +156,7 @@ extern "C" void sheng_power_policy_set_mode(uint32_t mode, int from_userspace) {
     if (prev != mode) {
         IOLog("sheng pm policy: mode %u -> %u (%s)\n", prev, mode, from_userspace ? "userspace" : "pmsetting");
         if (sheng_backlight_policy_refresh) sheng_backlight_policy_refresh();
+        if (native_legacy_refresh_policy_refresh) native_legacy_refresh_policy_refresh();
     }
 }
 

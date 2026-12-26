@@ -298,6 +298,7 @@ bool gGameKneeEnabled = true;
 bool gPanelOffSave = true;
 bool gIdleL3Save = true;
 volatile uint32_t gPanelOffParkMode = SHENG_CPUFREQ_PANEL_PARK_ECORES;
+volatile uint32_t gCpuProfileMode = SHENG_CPUFREQ_CPU_PROFILE_AUTO;
 uint32_t gLastAwdlPanelOff = 0u;
 bool gAntiLmhEnabled = true;
 bool gMemBcmGameCapEnabled = true;
@@ -955,7 +956,7 @@ void governorThread(void *, wait_result_t) {
     sheng_render_workload_state renderWorkloadSt = {};
     sheng_game_knee_state gameKneeSt = {};
     sheng_mem_bcm_cap_state memBcmCapSt = {};
-    uint32_t curRecMask = SHENG_CPU_MASK_ALL;
+    uint32_t curRecMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
     uint64_t panelOffQuietNs = 0;
     uint32_t curPsciParkedMask = 0u;
     uint64_t brightQuietNs = 0;
@@ -1172,6 +1173,8 @@ void governorThread(void *, wait_result_t) {
             boost ? 1 : 0, framing ? 1 : 0, hasGpuRender ? 1 : 0, gpuBusyPm, maxBusyPm, sumBusyPm) != 0;
         const uint32_t effEFloorKHz = sheng_cpufreq_effective_e_floor_khz_ex(
             gEFloorKHz, panelOff, gPanelOffSave ? 1u : 0u, brightSave, brightQuiet ? 1 : 0);
+        const uint32_t cpuProfile = __atomic_load_n(&gCpuProfileMode, __ATOMIC_ACQUIRE);
+        const bool x3Parked = sheng_cpufreq_x3_parked(cpuProfile, powerMode, panelOff ? 1u : 0u) != 0;
         for (unsigned d = 0; d < 3; ++d) {
             Window &w = gDomain[d];
             if (!w.va || !(rd32(w.va, kRegEnable) & 1)) {
@@ -1331,6 +1334,10 @@ void governorThread(void *, wait_result_t) {
                     if (want < prevWant || (want < cur[d] && curKHz > antiCap)) thermalUrgent = true;
                 }
             }
+            if (d == 2 && x3Parked) {
+                want = 0;
+                thermalUrgent = true;
+            }
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -1411,7 +1418,10 @@ void governorThread(void *, wait_result_t) {
         const uint32_t panelParkMask = sheng_cpufreq_panel_off_rec_mask(
             parkMode, panelOff ? 1u : 0u, panelOffQuietNs, sleepingNow ? 1 : 0, schedReady ? 1 : 0);
         const bool wantPanelPark = (panelParkMask != SHENG_CPU_MASK_ALL);
-        const uint32_t effectiveRecMask = wantPanelPark ? panelParkMask : wantRecMask;
+        const uint32_t lpmRecMask = sheng_cpufreq_bright_rec_mask(
+            cpuProfile, powerMode, panelOff ? 1u : 0u, schedReady ? 1 : 0);
+        const uint32_t brightRecMask = wantRecMask & lpmRecMask;
+        const uint32_t effectiveRecMask = wantPanelPark ? panelParkMask : (brightRecMask ? brightRecMask : 0x01u);
         const uint32_t wantPsciParkedMask = wantPanelPark ? (SHENG_CPU_MASK_ALL & ~panelParkMask) : 0u;
         if (wantPanelPark) {
             if (!spiParked && &armcpu_spi_park_to_boot) {
@@ -1521,7 +1531,7 @@ extern "C" size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) {
     const uint32_t goldShed = (recMask == SHENG_CPU_MASK_SHED_A710_2) ? 2u :
         ((recMask == SHENG_CPU_MASK_SHED_A710_1) ? 1u : 0u);
     static const char kFmtVer[] CF_RO_CONST =
-        "version=1 available=%u sequence=%llu sample_ns=%llu age_ns=%llu interval_ns=%llu mode=%u busy_valid=%u touch_boost=%u frame_floor=%u boost_enabled=%u power_mode=%u panel_off=%u thermal_level=%u gold_shed=%u rec_mask=0x%x panel_park=%u bright_save=%u\n";
+        "version=1 available=%u sequence=%llu sample_ns=%llu age_ns=%llu interval_ns=%llu mode=%u busy_valid=%u touch_boost=%u frame_floor=%u boost_enabled=%u power_mode=%u panel_off=%u thermal_level=%u gold_shed=%u rec_mask=0x%x panel_park=%u bright_save=%u cpu_profile=%u\n";
     static const char kFmtDom[] CF_RO_CONST =
         "d%u cpus=%s cores=%s mapped=%u enabled=%u ready=%u state_khz=%u vote_khz=%u vote_valid=%u busy_pm=%u lut_min_khz=%u lut_max_khz=%u min_khz=%u max_khz=%u boost_khz=%u boost_active=%u\n";
     static const char kFmtL3[] CF_RO_CONST =
@@ -1535,7 +1545,7 @@ extern "C" size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) {
     size_t n = (size_t)snprintf(out, capacity, kFmtVer,
         s.sequence != 0, (unsigned long long)s.sequence, (unsigned long long)s.sampleNs,
         (unsigned long long)ageNs, (unsigned long long)s.intervalNs, s.mode, s.busyValid, s.flags & 1, (s.flags >> 1) & 1, gBoostEnabled ? 1u : 0u,
-        s.powerMode, s.panelOff, s.thermalLevel, goldShed, recMask, __atomic_load_n(&gPanelOffParkMode, __ATOMIC_ACQUIRE), __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE));
+        s.powerMode, s.panelOff, s.thermalLevel, goldShed, recMask, __atomic_load_n(&gPanelOffParkMode, __ATOMIC_ACQUIRE), __atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE), __atomic_load_n(&gCpuProfileMode, __ATOMIC_ACQUIRE));
     const char *const cpus[] = {kCpus0, kCpus1, kCpus2}, *const cores[] = {kCore0, kCore1, kCore2};
     for (unsigned d = 0; d < 3 && n < capacity; ++d) {
         const DomainSnapshot &v = s.domain[d];
@@ -1606,6 +1616,14 @@ extern "C" int sheng_cpufreq_panel_off_park_control(int set, int value) {
     return 0;
 }
 
+extern "C" int sheng_cpufreq_cpu_profile_control(int set, int value) {
+    if (gMode < 4) return -1;
+    if (!set) return (int)__atomic_load_n(&gCpuProfileMode, __ATOMIC_ACQUIRE);
+    if (value < 0 || value > (int)SHENG_CPUFREQ_CPU_PROFILE_MAX) return -2;
+    __atomic_store_n(&gCpuProfileMode, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
 extern "C" int sheng_cpufreq_bright_save_control(int set, int value) {
     if (gMode < 4) return -1;
     if (!set) return (int)__atomic_load_n(&sheng_bright_save, __ATOMIC_ACQUIRE);
@@ -1657,6 +1675,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     PE_parse_boot_argn(kArgPanelOffPark, &panelOffPark, sizeof(panelOffPark));
     if (panelOffPark > SHENG_CPUFREQ_PANEL_PARK_MAX) panelOffPark = SHENG_CPUFREQ_PANEL_PARK_MAX;
     __atomic_store_n(&gPanelOffParkMode, panelOffPark, __ATOMIC_RELEASE);
+    __atomic_store_n(&gCpuProfileMode, SHENG_CPUFREQ_CPU_PROFILE_AUTO, __ATOMIC_RELEASE);
     gLastAwdlPanelOff = 0u;
     PE_parse_boot_argn("cpufreq-frame-ms", &frameMs, sizeof(frameMs));
     gBoostMs = boostMs;

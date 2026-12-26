@@ -256,7 +256,9 @@ BEHAVIOR_CPP_TEST = r'''
 #include "ShengPowerPolicy.cpp"
 
 static unsigned gRefreshCalls = 0;
+static unsigned gDisplayRefreshCalls = 0;
 extern "C" void sheng_backlight_policy_refresh(void) { ++gRefreshCalls; }
+extern "C" void native_legacy_refresh_policy_refresh(void) { ++gDisplayRefreshCalls; }
 
 kern_return_t kernel_thread_start(thread_continue_t fn, void *arg, thread_t *out) {
     if (out) *out = nullptr;
@@ -326,30 +328,36 @@ int main() {
     root.dispatch(kIOPMSettingDisplaySleepUsesDimKey, nullptr);
     CHECK((sheng_pm_settings_mask & SHENG_PM_BIT_DISPLAY_DIM) != 0u);
 
-    // SilentRunning / ProModeControl sync sheng_power_mode before userspace override, and refresh backlight.
+    // SilentRunning / ProModeControl sync sheng_power_mode before userspace override, and refresh backlight + display.
     const unsigned refreshBefore = gRefreshCalls;
+    const unsigned dispRefreshBefore = gDisplayRefreshCalls;
     root.dispatch(kIOPMSettingSilentRunningKey, &n1);
     CHECK((sheng_pm_settings_mask & SHENG_PM_BIT_SILENT_RUNNING) != 0u);
     CHECK(sheng_power_mode == SHENG_PM_LOW_POWER);
     CHECK(gRefreshCalls == refreshBefore + 1);
+    CHECK(gDisplayRefreshCalls == dispRefreshBefore + 1);
 
     root.dispatch(kIOPMSettingSilentRunningKey, &n0);
     CHECK(sheng_power_mode == SHENG_PM_AUTO);
     CHECK(gRefreshCalls == refreshBefore + 2);
+    CHECK(gDisplayRefreshCalls == dispRefreshBefore + 2);
 
     root.dispatch(kIOPMSettingProModeControl, &n1);
     CHECK(sheng_power_mode == SHENG_PM_HIGH_POWER);
     CHECK(gRefreshCalls == refreshBefore + 3);
+    CHECK(gDisplayRefreshCalls == dispRefreshBefore + 3);
 
     root.dispatch(kIOPMSettingProModeControl, &n0);
     CHECK(sheng_power_mode == SHENG_PM_AUTO);
     CHECK(gRefreshCalls == refreshBefore + 4);
+    CHECK(gDisplayRefreshCalls == dispRefreshBefore + 4);
 
     // Userspace override via sysctl takes precedence over subsequent SilentRunning / ProMode callbacks.
     sheng_power_policy_set_mode(SHENG_PM_LOW_POWER, 1);
     CHECK(sheng_power_mode == SHENG_PM_LOW_POWER);
     CHECK(sheng_power_policy_stats[2] == 1);
     CHECK(gRefreshCalls == refreshBefore + 5);
+    CHECK(gDisplayRefreshCalls == dispRefreshBefore + 5);
 
     root.dispatch(kIOPMSettingSilentRunningKey, &n0);
     root.dispatch(kIOPMSettingProModeControl, &n1);

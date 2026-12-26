@@ -653,6 +653,8 @@ extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
 extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_panel_off_park_control(int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_cpu_profile_control(int set, int value) __attribute__((weak_import));
+extern int native_legacy_refresh_cap_control(int set, int value) __attribute__((weak_import));
 extern int sheng_display_standby_control(int set, int value) __attribute__((weak_import));
 extern int sheng_panel_power_control(int set, int value) __attribute__((weak_import));
 extern int sheng_panel_power_stats(uint32_t out[8]) __attribute__((weak_import));
@@ -732,6 +734,36 @@ static int unixnu_panel_off_park SYSCTL_HANDLER_ARGS {
 static const char d_panel_off_park[] BDE_DC = "Panel-off scheduler core-parking mode (0=off, 1=0x07 E-cores, 2=0x01 CPU0)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_panel_off_park, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             NULL, 0, unixnu_panel_off_park, "I", d_panel_off_park);
+
+static int unixnu_cpu_profile SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&sheng_cpufreq_cpu_profile_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = sheng_cpufreq_cpu_profile_control(0, 0);
+  if (value < 0) return ENOTSUP;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  return sheng_cpufreq_cpu_profile_control(1, value) < 0 ? EINVAL : 0;
+}
+static const char d_cpu_profile[] BDE_DC = "CPU core profile (0=auto: park X3 in LPM, 1=force no-X3 0x7f, 2=force all 8 cores)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_profile, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_profile, "I", d_cpu_profile);
+
+static int unixnu_refresh_cap SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  if (!&native_legacy_refresh_cap_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = native_legacy_refresh_cap_control(0, 0);
+  if (value < 0) return ENOTSUP;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  return native_legacy_refresh_cap_control(1, value) < 0 ? EINVAL : 0;
+}
+static const char d_refresh_cap[] BDE_DC = "Display refresh cap Hz (0=auto: 60Hz in LPM / 120Hz normal, 60=60Hz, 120=120Hz)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_refresh_cap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_refresh_cap, "I", d_refresh_cap);
 
 static int unixnu_disp_standby SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)

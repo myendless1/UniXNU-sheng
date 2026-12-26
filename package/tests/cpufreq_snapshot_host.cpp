@@ -465,6 +465,7 @@ static void cleanup() {
     gAntiLmhBootArg = -1;
     gIdleL3SaveBootArg = -1;
     gPanelOffParkBootArg = -1;
+    sheng_cpufreq_cpu_profile_control(1, SHENG_CPUFREQ_CPU_PROFILE_AUTO);
     armcpu_cpu_init_completed = 1;
     gRecCoreCalls.store(0u, std::memory_order_relaxed);
     gLastRecCoreMask.store(SHENG_CPU_MASK_ALL, std::memory_order_relaxed);
@@ -1146,20 +1147,25 @@ static int powerPolicyLpmTest() {
     CHECK(field(lineFor(text, "l3 "), "vote_khz") == 1708800);
     CHECK(gMemBcm.tier == 2 && gMemBcm.acvVote == 8);
 
-    // 2. Switch to Balanced Low Power (mode=1) under 95% load:
-    //    Turbo off, d1 <= 1600 MHz (1574.4 MHz), d2 <= 1800 MHz (1785.6 MHz), L3 < max, MemBCM <= Tier 1 (ACV=0), sched_low_power=1.
+    // 2. Switch to Balanced Low Power (mode=1) under 95% load with default cpu_profile=0 (AUTO):
+    //    Turbo off, X3 (CPU7) parked (rec_mask=0x7f, PSCI parked=0), d1 <= 1600 MHz (1574.4 MHz),
+    //    d2 pinned to LUT min (300 MHz), L3 < max, MemBCM <= Tier 1 (ACV=0), sched_low_power=1.
     sheng_power_mode = SHENG_PM_LOW_POWER;
-    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}});
+    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}, {950, 950, 950, 950, 950, 950, 950, 950}});
     CHECK(sheng_sched_low_power == 1);
     CHECK(field(lineFor(text, "version="), "power_mode") == 1);
+    CHECK(field(lineFor(text, "version="), "cpu_profile") == 0);
+    CHECK(lineFor(text, "version=").find("rec_mask=0x7f") != std::string::npos);
+    CHECK(gLastRecCoreMask.load(std::memory_order_relaxed) == SHENG_CPU_MASK_NO_X3);
+    CHECK(gLastPsciParkedMask.load(std::memory_order_relaxed) == 0u);
     CHECK(field(lineFor(text, "d1 "), "vote_khz") == 1574400 && field(lineFor(text, "d1 "), "boost_active") == 0);
-    CHECK(field(lineFor(text, "d2 "), "vote_khz") == 1785600 && field(lineFor(text, "d2 "), "boost_active") == 0);
+    CHECK(field(lineFor(text, "d2 "), "vote_khz") == 300000 && field(lineFor(text, "d2 "), "boost_active") == 0);
     CHECK(field(lineFor(text, "l3 "), "vote_khz") < 1708800);
     CHECK(gMemBcm.tier == 1 && gMemBcm.acvVote == 0);
 
-    // 3. Idle in Low Power -> touch HID event mid-flight: gentle boost lifts P domains from 300 MHz to ~60% of effMax (<= 1209.6 MHz),
-    //    NOT full effMax (1574.4/1785.6 MHz) or nonTurboMax (2803.2/2995.2 MHz), while d0 strictly respects gEFloorKHz (768 MHz)
-    //    and L3 drops all the way down to min (300 MHz).
+    // 3. Idle in Low Power -> touch HID event mid-flight: gentle boost lifts d1 from 300 MHz to ~60% of effMax (<= 1209.6 MHz),
+    //    NOT full effMax (1574.4 MHz), while d2 stays pinned at LUT min (300 MHz) because X3 is parked,
+    //    d0 strictly respects gEFloorKHz (768 MHz) and L3 drops all the way down to min (300 MHz).
     uint32_t idleD0 = 0, idleD1 = 0, idleD2 = 0, idleL3 = 0;
     uint32_t touchD1 = 0, touchD2 = 0, touchBoostFlag = 0;
     gBusySchedule.assign(26, {0, 0, 0, 0, 0, 0, 0, 0});
@@ -1183,12 +1189,36 @@ static int powerPolicyLpmTest() {
     CHECK(idleD0 == 768000 && idleD1 == 300000 && idleD2 == 300000 && idleL3 == 300000);
     CHECK(touchBoostFlag == 1u);
     CHECK(touchD1 == 1209600 && touchD1 < 1574400);
-    CHECK(touchD2 == 1209600 && touchD2 < 1785600);
+    CHECK(touchD2 == 300000);
 
-    // 4. Switch to High Power (mode=2): restores full turbo, L3 max, MemBCM Tier 2 + ACV=8, sched_low_power=0.
+    // 3b. Manual override cpu_profile=2 (ALL_CORES) while still in Low Power restores rec_mask=0xff and d2 <= 1800 MHz (1785.6 MHz).
+    CHECK(sheng_cpufreq_cpu_profile_control(1, SHENG_CPUFREQ_CPU_PROFILE_ALL_CORES) == 0);
+    CHECK(sheng_cpufreq_cpu_profile_control(0, 0) == (int)SHENG_CPUFREQ_CPU_PROFILE_ALL_CORES);
+    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}, {950, 950, 950, 950, 950, 950, 950, 950}});
+    CHECK(lineFor(text, "version=").find("rec_mask=0xff") != std::string::npos);
+    CHECK(field(lineFor(text, "version="), "cpu_profile") == 2);
+    CHECK(gLastRecCoreMask.load(std::memory_order_relaxed) == SHENG_CPU_MASK_ALL);
+    CHECK(field(lineFor(text, "d2 "), "vote_khz") == 1785600 && field(lineFor(text, "d2 "), "boost_active") == 0);
+
+    // 3c. Manual override cpu_profile=1 (NO_X3) in AUTO mode masks out CPU7 and pins d2 to LUT min.
+    sheng_power_mode = SHENG_PM_AUTO;
+    CHECK(sheng_cpufreq_cpu_profile_control(1, SHENG_CPUFREQ_CPU_PROFILE_NO_X3) == 0);
+    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}, {950, 950, 950, 950, 950, 950, 950, 950}});
+    CHECK(lineFor(text, "version=").find("rec_mask=0x7f") != std::string::npos);
+    CHECK(field(lineFor(text, "version="), "cpu_profile") == 1);
+    CHECK(gLastRecCoreMask.load(std::memory_order_relaxed) == SHENG_CPU_MASK_NO_X3);
+    CHECK(gLastPsciParkedMask.load(std::memory_order_relaxed) == 0u);
+    CHECK(field(lineFor(text, "d2 "), "vote_khz") == 300000 && field(lineFor(text, "d2 "), "boost_active") == 0);
+    CHECK(sheng_cpufreq_cpu_profile_control(1, -1) == -2);
+    CHECK(sheng_cpufreq_cpu_profile_control(1, 3) == -2);
+
+    // 4. Restore cpu_profile=0 (AUTO) and switch to High Power (mode=2): restores full 8 cores, turbo, L3 max, MemBCM Tier 2 + ACV=8, sched_low_power=0.
+    CHECK(sheng_cpufreq_cpu_profile_control(1, SHENG_CPUFREQ_CPU_PROFILE_AUTO) == 0);
     sheng_power_mode = SHENG_PM_HIGH_POWER;
-    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}});
+    text = runSteps({{950, 950, 950, 950, 950, 950, 950, 950}, {950, 950, 950, 950, 950, 950, 950, 950}});
     CHECK(sheng_sched_low_power == 0);
+    CHECK(lineFor(text, "version=").find("rec_mask=0xff") != std::string::npos);
+    CHECK(gLastRecCoreMask.load(std::memory_order_relaxed) == SHENG_CPU_MASK_ALL);
     CHECK(field(lineFor(text, "d2 "), "vote_khz") == 3187200 && field(lineFor(text, "d2 "), "boost_active") == 1);
     CHECK(field(lineFor(text, "l3 "), "vote_khz") == 1708800);
     CHECK(gMemBcm.tier == 2 && gMemBcm.acvVote == 8);
@@ -2648,6 +2678,18 @@ static int panelOffParkTest() {
     CHECK(sheng_cpufreq_panel_off_rec_mask(2, 1, 1000000000ull, 0, 1) == 0x01u);
     CHECK(sheng_cpufreq_panel_off_rec_mask(2, 1, 2000000000ull, 1, 1) == 0xffu);
     CHECK(sheng_cpufreq_panel_off_rec_mask(2, 1, 2000000000ull, 0, 0) == 0xffu);
+    CHECK(sheng_cpufreq_bright_rec_mask(0, SHENG_PM_AUTO, 0, 1) == 0xffu);
+    CHECK(sheng_cpufreq_bright_rec_mask(0, SHENG_PM_LOW_POWER, 0, 1) == 0x7fu);
+    CHECK(sheng_cpufreq_bright_rec_mask(0, SHENG_PM_HIGH_POWER, 0, 1) == 0xffu);
+    CHECK(sheng_cpufreq_bright_rec_mask(1, SHENG_PM_AUTO, 0, 1) == 0x7fu);
+    CHECK(sheng_cpufreq_bright_rec_mask(2, SHENG_PM_LOW_POWER, 0, 1) == 0xffu);
+    CHECK(sheng_cpufreq_bright_rec_mask(1, SHENG_PM_LOW_POWER, 1, 1) == 0xffu);
+    CHECK(sheng_cpufreq_bright_rec_mask(1, SHENG_PM_LOW_POWER, 0, 0) == 0xffu);
+    CHECK(sheng_cpufreq_x3_parked(0, SHENG_PM_AUTO, 0) == 0);
+    CHECK(sheng_cpufreq_x3_parked(0, SHENG_PM_LOW_POWER, 0) == 1);
+    CHECK(sheng_cpufreq_x3_parked(1, SHENG_PM_AUTO, 0) == 1);
+    CHECK(sheng_cpufreq_x3_parked(2, SHENG_PM_LOW_POWER, 0) == 0);
+    CHECK(sheng_cpufreq_x3_parked(1, SHENG_PM_LOW_POWER, 1) == 0);
 
     auto setup = [&](int parkArg) {
         cleanup();

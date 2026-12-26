@@ -89,6 +89,7 @@ void sheng_gpu_sleep_quiesce(void) __attribute__((weak_import));
 void sheng_audio_sleep_quiesce(void) __attribute__((weak_import));
 void sheng_bt_sleep_quiesce(void) __attribute__((weak_import));
 void sheng_backlight_policy_refresh(void) __attribute__((weak_import));
+void native_legacy_refresh_policy_refresh(void) __attribute__((weak_import));
 void sheng_battery_charge_limit_refresh(void) __attribute__((weak_import));
 void sheng_kb_backlight_apply(uint32_t level) __attribute__((weak_import));
 void sheng_led_refresh(void) __attribute__((weak_import));
