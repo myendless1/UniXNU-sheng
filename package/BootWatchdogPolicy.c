@@ -77,8 +77,10 @@ static const char lite_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
 // awdl=1 exposes the real daemon. Weather and WeatherWidget load VFX.framework, which reads kern.hv_vmm_present once
 // during initialization and disables Metal Tier-2 argument-buffer encoding (newArgumentEncoderWithBufferBinding:)
 // whenever it reads 1 (verified on both Apple silicon stock macOS and Adreno 740), leaving Weather's animated 3D sky
-// background as a flat gradient with zero clouds or particles. The kernel compares each name with proc_best_name and
-// keeps 255 bytes of the list; a name with a space (the "AirPlay Receiver" app) cannot be listed, as the boot arguments
+// background as a flat gradient with zero clouds or particles. Hiding kern.hv_vmm_present from accountsd, appleaccountd,
+// AppleIDSettings and com.apple.iCloudHelper keeps fresh iCloud mmAccount creation on the physical-Mac Anisette path
+// instead of the macOS VM DeviceIdentity host-SEP path. The kernel compares each name with proc_best_name and keeps
+// 255 bytes of the list; a name with a space (the "AirPlay Receiver" app) cannot be listed, as the boot arguments
 // are split at spaces.
 // ReportMemoryException is off: small daemons cross their advisory memory limits here, and it wrote a diagnostic for each
 // crossing at up to 62% of a CPU (macOS cd43/cd44).
@@ -90,7 +92,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 #endif
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040"
 #if XNU_TARGET_OS_OSX
-    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget"
+    " timebase-user=1 cs-lazy=1 keyboard-lone=1 armcpu-edge=1 boot-payload-release=1 thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 acm_fastsim=1 exec-env=iconservicesagent:CI_ENABLE_MPS=0 vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,accountsd,appleaccountd,AppleIDSettings,com.apple.iCloudHelper"
     " gpu-owned-coherent=1 gpu-bundle-system=1 disable-watchdogd=1 offline-legacy-cpu-present=1 platform-sleep=1 gop-timed-present=1 kernel_stack_pages=2"
 #endif
     ;
@@ -98,7 +100,7 @@ char PE_builtin_boot_args[]="owner-staged-apps=1 owner-dataprotect=1 uefi-watchd
 static const char macos_disabled_jobs[] __attribute__((section("__DATA_CONST,__const"))) =
  "com.apple.ReportMemoryException";
 #endif
-static char policy[6144],jobs[200],enable_jobs[200];
+static char policy[32768],existing_plist[32768],jobs[200],enable_jobs[200];
 volatile int sheng_watchdog_policy_status=-1;
 
 // setup=1 or data-reset=2 (the install entry's "show Hello" choice): remove Setup's completion flags once, so this boot shows the Hello page.
@@ -139,6 +141,108 @@ static int job_in_list(const char *list,const char *start,size_t len) {
   p=*q?q+1:q;
  }
  return 0;
+}
+
+static int is_valid_plist_label_char(unsigned char c) {
+ return c>=0x21 && c<=0x7e && c!='<' && c!='>' && c!='&';
+}
+
+static const char *find_sub_bounded(const char *hay,const char *end,const char *needle) {
+ size_t nlen=strlen(needle);
+ if(!nlen || (size_t)(end-hay)<nlen)return NULL;
+ const char *last=end-nlen;
+ for(const char *p=hay;p<=last;++p) {
+  if(*p==needle[0] && !memcmp(p,needle,nlen))return p;
+ }
+ return NULL;
+}
+
+static int policy_has_key(const char *label,size_t len) {
+ const char *cur=policy;
+ const char *end=policy+strlen(policy);
+ while(cur<end) {
+  const char *ktag=find_sub_bounded(cur,end,"<key>");
+  if(!ktag)return 0;
+  const char *kstart=ktag+5;
+  const char *kend=find_sub_bounded(kstart,end,"</key>");
+  if(!kend)return 0;
+  if((size_t)(kend-kstart)==len && !memcmp(kstart,label,len))return 1;
+  cur=kend+6;
+ }
+ return 0;
+}
+
+// Read existing /private/var/db/com.apple.xpc.launchd/disabled.plist before rewriting it.
+// Returns 0 on missing, invalid, non-root, symlink, oversized, or unreadable files (fail-safe).
+static size_t read_existing_disabled_plist(proc_t p,uint64_t scratch,const char *path) {
+ int rfd=-1;
+ int32_t result=0;
+ size_t total=0;
+ if(copyout(path,scratch,strlen(path)+1))return 0;
+ struct open_args rop={.path=scratch,.flags=O_RDONLY|O_NOFOLLOW,.mode=0};
+ if(POLICY_CALL("launch policy read open", open(p,&rop,&result)))return 0;
+ rfd=result;
+ struct fstat64_args rsa={.fd=rfd,.ub=scratch+0x800};
+ struct stat64 st={0};
+ if(POLICY_CALL("launch policy read stat", sys_fstat64(p,&rsa,&result)) || copyin(rsa.ub,&st,sizeof(st)))goto done;
+ if(st.st_uid!=0 || st.st_gid!=0 || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>=(off_t)sizeof(existing_plist))goto done;
+ size_t expect=(size_t)st.st_size;
+ while(total<expect) {
+  size_t want=expect-total;
+  if(want>0x1f0)want=0x1f0;
+  struct read_args rd={.fd=rfd,.cbuf=scratch+0x200,.nbyte=want};
+  user_ssize_t got=0;
+  int rerr=POLICY_CALL("launch policy read", read(p,&rd,&got));
+  if(rerr || got<0 || (size_t)got>want){total=0;break;}
+  if(got==0)break;
+  if(copyin(scratch+0x200,existing_plist+total,(size_t)got)){total=0;break;}
+  total+=(size_t)got;
+ }
+done:
+ if(rfd>=0){struct close_args cl={.fd=rfd};(void)POLICY_CALL("launch policy read close", sys_close(p,&cl,&result));}
+ existing_plist[total]=0;
+ return total;
+}
+
+static void preserve_existing_entries(const char *existing,size_t existing_len) {
+ if(!existing_len || existing[0]=='b')return;
+ const char *end=existing+existing_len;
+ const char *dict_tag=find_sub_bounded(existing,end,"<dict>");
+ if(!dict_tag)return;
+ const char *dict_start=dict_tag+6;
+ const char *dict_end=find_sub_bounded(dict_start,end,"</dict>");
+ if(!dict_end)return;
+ const char *cur=dict_start;
+ size_t tail_len=strlen(policy_tail);
+ while(cur<dict_end) {
+  const char *ktag=find_sub_bounded(cur,dict_end,"<key>");
+  if(!ktag)break;
+  const char *kstart=ktag+5;
+  const char *kend=find_sub_bounded(kstart,dict_end,"</key>");
+  if(!kend)break;
+  size_t klen=(size_t)(kend-kstart);
+  const char *val=kend+6;
+  while(val<dict_end && (*val==' ' || *val=='\t' || *val=='\r' || *val=='\n'))++val;
+  int disabled=-1;
+  if((size_t)(dict_end-val)>=7 && !memcmp(val,"<true/>",7)){disabled=1;cur=val+7;}
+  else if((size_t)(dict_end-val)>=8 && !memcmp(val,"<false/>",8)){disabled=0;cur=val+8;}
+  else {cur=val;continue;}
+  if(!klen || klen>=256)continue;
+  int valid=1;
+  for(size_t i=0;i<klen;++i) {
+   if(!is_valid_plist_label_char((unsigned char)kstart[i])){valid=0;break;}
+  }
+  if(!valid)continue;
+  if(policy_has_key(kstart,klen))continue;
+  const char *vtag=disabled?"</key><true/>":"</key><false/>";
+  size_t vlen=strlen(vtag);
+  size_t at=strlen(policy);
+  if(at+5+klen+vlen+tail_len+1>sizeof(policy))break;
+  memcpy(policy+at,"<key>",5);at+=5;
+  memcpy(policy+at,kstart,klen);at+=klen;
+  memcpy(policy+at,vtag,vlen);at+=vlen;
+  policy[at]=0;
+ }
 }
 
 int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
@@ -191,13 +295,15 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
   if((error=append_job(&c)))return error;
  }
  for(const char *c=enable_jobs;*c;) {if((error=append_job_state(&c,0)))return error;}
- if(strlcat(policy,policy_tail,sizeof(policy))>=sizeof(policy))return EINVAL;
  const char *directory="/private/var/db/com.apple.xpc.launchd";
  const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
  if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;
  struct mkdir_args md={.path=scratch,.mode=0755};
  error=POLICY_CALL("launch policy mkdir", mkdir(p,&md,&result));
  if(error && error!=EEXIST)goto done;
+ size_t existing_len=read_existing_disabled_plist(p,scratch,path);
+ if(existing_len)preserve_existing_entries(existing_plist,existing_len);
+ if(strlcat(policy,policy_tail,sizeof(policy))>=sizeof(policy))return EINVAL;
  if((error=copyout(path,scratch,strlen(path)+1)))goto done;
  // With persistent Data the previous boot's file is there: this policy is rewritten in place on every boot (it must follow the
  // boot arguments). Symlinks are still refused (O_NOFOLLOW) and the fstat check below insists on a root-owned regular file.
