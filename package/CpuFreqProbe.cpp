@@ -299,6 +299,8 @@ bool gPanelOffSave = true;
 bool gIdleL3Save = true;
 volatile uint32_t gPanelOffParkMode = SHENG_CPUFREQ_PANEL_PARK_ECORES;
 volatile uint32_t gCpuProfileMode = SHENG_CPUFREQ_CPU_PROFILE_AUTO;
+static volatile uint32_t gUserMaxKHz[3] = {0u, 0u, 0u};
+static volatile uint32_t gUserClusterBoost[3] = {1u, 1u, 1u};
 uint32_t gLastAwdlPanelOff = 0u;
 bool gAntiLmhEnabled = true;
 bool gMemBcmGameCapEnabled = true;
@@ -1182,16 +1184,19 @@ void governorThread(void *, wait_result_t) {
                 continue;
             }
             Levels &l = gLevels[d];
+            const uint32_t userMaxKHz = __atomic_load_n(&gUserMaxKHz[d], __ATOMIC_ACQUIRE);
+            const uint32_t effCapKHz = sheng_cpufreq_u32_cap(policy.max_khz[d], userMaxKHz);
+            const bool clusterBoost = __atomic_load_n(&gUserClusterBoost[d], __ATOMIC_ACQUIRE) != 0u;
             if (!ready[d]) {
                 buildLevels(d);
                 if (!l.count) {snapshotDomain(d, true, false, (uint32_t)busy[d]); continue;}
                 w.preKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
-                cur[d] = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effPolicyThermPct, effEFloorKHz);
+                cur[d] = sheng_cpufreq_effective_max_index(l.khz, l.count, d, effCapKHz, effPolicyThermPct, effEFloorKHz);
                 setLevel(d, cur[d]);
                 ready[d] = true;
             }
             const unsigned nonTurboMax = l.count - 1;
-            const unsigned effMax = sheng_cpufreq_effective_max_index(l.khz, l.count, d, policy.max_khz[d], effPolicyThermPct, effEFloorKHz);
+            const unsigned effMax = sheng_cpufreq_effective_max_index(l.khz, l.count, d, effCapKHz, effPolicyThermPct, effEFloorKHz);
             const uint32_t curKHz = levelKHz(l, cur[d]);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
             unsigned want = effMax;
@@ -1224,9 +1229,9 @@ void governorThread(void *, wait_result_t) {
             }
             if (d > 0) {
                 quietNs[d] = busy[d] < 100 ? quietNs[d] + ns : 0;
-                if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL) {
+                if (clusterBoost && boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL) {
                     want = effMax;
-                } else if (boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_GENTLE) {
+                } else if (clusterBoost && boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_GENTLE) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[effMax] * SHENG_CPUFREQ_LPM_HID_PCT) ++want;
                 } else if (sheng_cpufreq_use_p_quiet_floor(
                                policy.allow_quiet_floor, brightSave, framing ? 1 : 0, boost ? 1 : 0,
@@ -1241,7 +1246,7 @@ void governorThread(void *, wait_result_t) {
                 // Desktop HID burst: lift A510 (independent VDD_APC0 rail) floor to ~75% effMax (~1.5 GHz)
                 // so synchronous XPC daemons (cfprefsd/lsd/tccd/runningboardd) do not stall ExtensionKit/UI clicks.
                 // Suppressed during active GPU render (gaming), LPM, panel-off, or thermal pressure.
-                if (gD0HidBoost && boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL &&
+                if (clusterBoost && gD0HidBoost && boost && policy.hid_boost_mode == SHENG_CPUFREQ_HID_FULL &&
                     !hasGpuRender && !panelOff && effPressure == 0u && powerMode == SHENG_PM_AUTO) {
                     while (want < effMax && (uint64_t)l.khz[want] * 100ull < (uint64_t)l.khz[effMax] * 75ull) ++want;
                 }
@@ -1256,7 +1261,7 @@ void governorThread(void *, wait_result_t) {
             const bool d2ShedTurboOk = gD2ShedTurbo && goldShedSt.active && !d2Clipped && shedCoresQuiet;
             const bool d2MultiGoldRailBlock = (!gThermalLegacy && d == 2 && gD1LmhCapKHz && framing &&
                 ((d1HotCores >= 2u && !d2ShedTurboOk) || (goldShedSt.active && d2Clipped)));
-            const bool boostAllowed = policy.allow_turbo != 0 && gBoostEnabled && l.hasBoost &&
+            const bool boostAllowed = clusterBoost && userMaxKHz == 0u && policy.allow_turbo != 0 && gBoostEnabled && l.hasBoost &&
                 boostAdmitted(d, thermNowNs, stateKHz, w.voted >= 0 ? w.votedKHz : 0,
                               &sheng_thermal_boost_snapshot ? &tsnap : nullptr, tsnapHave) &&
                 !d2MultiGoldRailBlock && !((gameKneeActive || antiLmhActive) && d > 0u);
@@ -1621,6 +1626,22 @@ extern "C" int sheng_cpufreq_cpu_profile_control(int set, int value) {
     if (!set) return (int)__atomic_load_n(&gCpuProfileMode, __ATOMIC_ACQUIRE);
     if (value < 0 || value > (int)SHENG_CPUFREQ_CPU_PROFILE_MAX) return -2;
     __atomic_store_n(&gCpuProfileMode, (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
+extern "C" int sheng_cpufreq_cluster_max_khz_control(unsigned domain, int set, int value) {
+    if (gMode < 4 || domain >= 3u) return -1;
+    if (!set) return (int)__atomic_load_n(&gUserMaxKHz[domain], __ATOMIC_ACQUIRE);
+    if (value != 0 && (value < 300000 || value > 4000000)) return -2;
+    __atomic_store_n(&gUserMaxKHz[domain], (uint32_t)value, __ATOMIC_RELEASE);
+    return 0;
+}
+
+extern "C" int sheng_cpufreq_cluster_boost_control(unsigned domain, int set, int value) {
+    if (gMode < 4 || domain >= 3u) return -1;
+    if (!set) return (int)__atomic_load_n(&gUserClusterBoost[domain], __ATOMIC_ACQUIRE);
+    if (value < 0 || value > 1) return -2;
+    __atomic_store_n(&gUserClusterBoost[domain], (uint32_t)value, __ATOMIC_RELEASE);
     return 0;
 }
 

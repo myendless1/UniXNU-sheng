@@ -501,6 +501,11 @@ ramdisk_max_bytes = 199229440
 #    SLSDisplayStatusQuery(displayID, 0x15) to rotate normalized direct-touch coordinates by 0/90/180/270 deg
 #    matching SkyLight's WSDisplayRenderSpaceReferenceToScreenTransform, so Assistive Control finger taps
 #    work across all 4 display rotations. (Replaces the broken v1.0.2 registerSidecarTouchEventListener stub.)
+# 8. VideoToolbox VTCompressionSessionCreateWithOptions (26C62 dyld_shared_cache_arm64e.05 +0x6b71304 and
+#    +0x6b716b8, same 16 KiB page 0x6b70000): skip RequiredLowLatency/EnableLowLatencyRateControl routing
+#    and clear hasVCP so low-latency H.264/HEVC sessions bypass Apple AVE-only VTRateControlSessionCreate /
+#    h264.rtvc (hevc.rtvc) external-DPB wrapper and go directly to UniXNU iris (which already runs with
+#    CidBFrames=0 zero reordering latency).
 "text_fixups" = [
   "dyld_shared_cache_arm64e.03,5e8a68c,08060037,1f2003d5",
   "dyld_shared_cache_arm64e.03,5ea73b0,c332082a,e303162a",
@@ -516,6 +521,8 @@ ramdisk_max_bytes = 199229440
   "dyld_shared_cache_arm64e.52,14559b4,0829601ee00313aaa1ad9e95291ca14e,400d601e210d611e1f3804712a0d601e",
   "dyld_shared_cache_arm64e.52,14559c4,e00313aae6bda0954129691e04000014,0b0d611ee00313aa9dad9e954001421f",
   "dyld_shared_cache_arm64e.52,14559d4,a84403d0083d46f90805406d001da84e,6105431f0300001400e4006f01e4006f",
+  "dyld_shared_cache_arm64e.05,6b71304,960900b4,4c000014",
+  "dyld_shared_cache_arm64e.05,6b716b8,e8979f1a,08008052",
 ]
 
 ["os_overrides"."macos-27.3-26C62"."payload"."install"]

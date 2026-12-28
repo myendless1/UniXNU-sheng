@@ -490,6 +490,8 @@ size_t sheng_cpufreq_lut_snapshot_copy(void *out, size_t capacity);
 int sheng_cpufreq_bright_save_control(int set, int value);
 int sheng_cpufreq_panel_off_park_control(int set, int value);
 int sheng_cpufreq_cpu_profile_control(int set, int value);
+int sheng_cpufreq_cluster_max_khz_control(unsigned domain, int set, int value);
+int sheng_cpufreq_cluster_boost_control(unsigned domain, int set, int value);
 #ifdef __cplusplus
 }
 #endif

@@ -654,6 +654,8 @@ extern volatile uint32_t sheng_system_sleeping __attribute__((weak_import));
 extern int armcpu_psci_idle_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_panel_off_park_control(int set, int value) __attribute__((weak_import));
 extern int sheng_cpufreq_cpu_profile_control(int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_cluster_max_khz_control(unsigned domain, int set, int value) __attribute__((weak_import));
+extern int sheng_cpufreq_cluster_boost_control(unsigned domain, int set, int value) __attribute__((weak_import));
 extern int native_legacy_refresh_cap_control(int set, int value) __attribute__((weak_import));
 extern int sheng_display_standby_control(int set, int value) __attribute__((weak_import));
 extern int sheng_panel_power_control(int set, int value) __attribute__((weak_import));
@@ -749,6 +751,76 @@ static int unixnu_cpu_profile SYSCTL_HANDLER_ARGS {
 static const char d_cpu_profile[] BDE_DC = "CPU core profile (0=auto: park X3 in LPM, 1=force no-X3 0x7f, 2=force all 8 cores)";
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_profile, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             NULL, 0, unixnu_cpu_profile, "I", d_cpu_profile);
+
+static int unixnu_cpu_cluster_max_khz(struct sysctl_oid *oidp, unsigned domain, struct sysctl_req *req) {
+  if (!&sheng_cpufreq_cluster_max_khz_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = sheng_cpufreq_cluster_max_khz_control(domain, 0, 0);
+  if (value < 0) return ENOTSUP;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  return sheng_cpufreq_cluster_max_khz_control(domain, 1, value) < 0 ? EINVAL : 0;
+}
+
+static int unixnu_cpu_cluster_boost(struct sysctl_oid *oidp, unsigned domain, struct sysctl_req *req) {
+  if (!&sheng_cpufreq_cluster_boost_control) return ENOTSUP;
+  const int auth = unixnu_require_root(req);
+  if (auth) return auth;
+  int value = sheng_cpufreq_cluster_boost_control(domain, 0, 0);
+  if (value < 0) return ENOTSUP;
+  const int error = sysctl_handle_int(oidp, &value, 0, req);
+  if (error || !req->newptr) return error;
+  return sheng_cpufreq_cluster_boost_control(domain, 1, value) < 0 ? EINVAL : 0;
+}
+
+static int unixnu_cpu_d0_max_khz SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_max_khz(oidp, 0u, req);
+}
+static const char d_cpu_d0_max_khz[] BDE_DC = "Little cluster (d0 A510/E) max frequency cap in kHz (0=uncapped)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d0_max_khz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d0_max_khz, "I", d_cpu_d0_max_khz);
+
+static int unixnu_cpu_d1_max_khz SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_max_khz(oidp, 1u, req);
+}
+static const char d_cpu_d1_max_khz[] BDE_DC = "Mid cluster (d1 A715+A710/M) max frequency cap in kHz (0=uncapped)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d1_max_khz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d1_max_khz, "I", d_cpu_d1_max_khz);
+
+static int unixnu_cpu_d2_max_khz SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_max_khz(oidp, 2u, req);
+}
+static const char d_cpu_d2_max_khz[] BDE_DC = "Big cluster (d2 X3/P) max frequency cap in kHz (0=uncapped)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d2_max_khz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d2_max_khz, "I", d_cpu_d2_max_khz);
+
+static int unixnu_cpu_d0_boost SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_boost(oidp, 0u, req);
+}
+static const char d_cpu_d0_boost[] BDE_DC = "Little cluster (d0 A510/E) HID boost enable (0/1)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d0_boost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d0_boost, "I", d_cpu_d0_boost);
+
+static int unixnu_cpu_d1_boost SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_boost(oidp, 1u, req);
+}
+static const char d_cpu_d1_boost[] BDE_DC = "Mid cluster (d1 A715+A710/M) HID boost enable (0/1)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d1_boost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d1_boost, "I", d_cpu_d1_boost);
+
+static int unixnu_cpu_d2_boost SYSCTL_HANDLER_ARGS {
+#pragma unused(arg1, arg2)
+  return unixnu_cpu_cluster_boost(oidp, 2u, req);
+}
+static const char d_cpu_d2_boost[] BDE_DC = "Big cluster (d2 X3/P) 3187 MHz turbo and HID boost enable (0/1)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_d2_boost, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, unixnu_cpu_d2_boost, "I", d_cpu_d2_boost);
 
 static int unixnu_refresh_cap SYSCTL_HANDLER_ARGS {
 #pragma unused(arg1, arg2)
