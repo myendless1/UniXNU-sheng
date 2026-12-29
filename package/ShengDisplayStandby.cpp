@@ -99,9 +99,42 @@ struct StandbyState {
     sheng_disp_standby_audit cachedRow;
 };
 
-// Keep kernel __DATA.__bss minimal (12 bytes total).
+// Keep kernel __DATA.__bss minimal (20 bytes total).
 StandbyState *volatile gState;
 volatile uint32_t gStandbyWaitNeeded;
+volatile uint32_t gClocksGating;
+volatile uint32_t gMmioUsers;
+
+inline void decMmioUsers() {
+    uint32_t cur = __atomic_load_n(&gMmioUsers, __ATOMIC_RELAXED);
+    while (cur > 0u) {
+        if (__atomic_compare_exchange_n(&gMmioUsers, &cur, cur - 1u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+inline bool mmioEnter() {
+    if (__builtin_expect(__atomic_load_n(&gClocksGating, __ATOMIC_ACQUIRE) != 0u, 0)) return false;
+    __atomic_fetch_add(&gMmioUsers, 1u, __ATOMIC_SEQ_CST);
+    if (__builtin_expect(__atomic_load_n(&gClocksGating, __ATOMIC_SEQ_CST) != 0u, 0)) {
+        decMmioUsers();
+        return false;
+    }
+    return true;
+}
+inline void mmioExit() {
+#if defined(KERNEL) && (defined(__aarch64__) || defined(__arm64__))
+    __asm__ volatile("dsb sy" ::: "memory");
+#endif
+    decMmioUsers();
+}
+inline bool waitMmioReadersDrained(uint32_t maxPolls) {
+    for (uint32_t i = 0; i < maxPolls; ++i) {
+        if (__atomic_load_n(&gMmioUsers, __ATOMIC_SEQ_CST) == 0u) return true;
+        IODelay(10);
+    }
+    return __atomic_load_n(&gMmioUsers, __ATOMIC_SEQ_CST) == 0u;
+}
 
 bool mapRegion(Region &r, uint64_t base, uint64_t size, IOOptionBits cache = kIOMapInhibitCache) {
     IODeviceMemory *mem = IODeviceMemory::withRange(base, size);
@@ -376,6 +409,13 @@ void dsiSwReset(StandbyState *st, unsigned i) {
 }
 
 bool gateDispCcClocks(StandbyState *st) {
+    __atomic_store_n(&gClocksGating, 1u, __ATOMIC_SEQ_CST);
+    if (!waitMmioReadersDrained(5000u)) {
+        __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
+        ++st->audit.clk_fail;
+        st->audit.last_err = -0x3ff;
+        return false;
+    }
     const uintptr_t cc = st->dispCc.va;
     unsigned gatedCount = 0;
     for (unsigned idx = 0; idx < SHENG_DISP_CC_GATE_COUNT; ++idx) {
@@ -397,6 +437,7 @@ bool gateDispCcClocks(StandbyState *st) {
                 wr32(cc, rreg, rd32(cc, rreg) | SHENG_DISP_CC_CBCR_ENABLE);
                 for (unsigned p = 0; p < 500 && (rd32(cc, rreg) & SHENG_DISP_CC_CBCR_CLK_OFF); ++p) IODelay(20);
             }
+            __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
             return false;
         }
         ++gatedCount;
@@ -407,7 +448,10 @@ bool gateDispCcClocks(StandbyState *st) {
 }
 
 bool ungateDispCcClocks(StandbyState *st) {
-    if (!st->clocksGated) return true;
+    if (!st->clocksGated) {
+        __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
+        return true;
+    }
     const uintptr_t cc = st->dispCc.va;
     bool allOk = true;
     unsigned ungatedCount = 0;
@@ -430,6 +474,7 @@ bool ungateDispCcClocks(StandbyState *st) {
         }
     }
     st->clocksGated = false;
+    if (allOk) __atomic_store_n(&gClocksGating, 0u, __ATOMIC_SEQ_CST);
     st->audit.clk_ungates += ungatedCount;
     return allOk;
 }
@@ -1015,6 +1060,20 @@ extern "C" void sheng_display_standby_notify(bool off) {
 extern "C" bool sheng_display_standby_wait_awake(void) {
     if (__builtin_expect(__atomic_load_n(&gStandbyWaitNeeded, __ATOMIC_ACQUIRE) == 0u, 1)) return true;
     return standbyWaitAwakeSlow();
+}
+
+extern "C" bool sheng_display_standby_clocks_gated(void) {
+    if (__atomic_load_n(&gClocksGating, __ATOMIC_ACQUIRE) != 0u) return true;
+    StandbyState *st = __atomic_load_n(&gState, __ATOMIC_ACQUIRE);
+    return st && st->clocksGated;
+}
+
+extern "C" bool sheng_display_standby_mmio_enter(void) {
+    return mmioEnter();
+}
+
+extern "C" void sheng_display_standby_mmio_exit(void) {
+    mmioExit();
 }
 
 extern "C" void sheng_display_standby_sleep_quiesce(void) {

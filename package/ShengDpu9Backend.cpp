@@ -26,6 +26,9 @@
 #include "dpu/Sm8550Dpu9Sync.h"
 
 extern "C" bool sheng_dp_dpu_is_active(void) __attribute__((weak_import));
+extern "C" bool sheng_display_standby_clocks_gated(void) __attribute__((weak_import));
+extern "C" bool sheng_display_standby_mmio_enter(void) __attribute__((weak_import));
+extern "C" void sheng_display_standby_mmio_exit(void) __attribute__((weak_import));
 
 #ifndef SHENG_DPU9_HOST_TEST
 #include <IOKit/IOLib.h>
@@ -185,12 +188,57 @@ struct KernelMmio {
 
 KernelMmio gKernelMmio;
 
-uint32_t kRdMdss(void *c, uint32_t off) { return static_cast<KernelMmio *>(c)->mdss.rd32(off); }
-void     kWrMdss(void *c, uint32_t off, uint32_t v) { static_cast<KernelMmio *>(c)->mdss.wr32(off, v); }
-uint32_t kRdMdp(void *c, uint32_t off) { return static_cast<KernelMmio *>(c)->mdp.rd32(off); }
-void     kWrMdp(void *c, uint32_t off, uint32_t v) { static_cast<KernelMmio *>(c)->mdp.wr32(off, v); }
-uint32_t kRdDsi(void *c, unsigned i, uint32_t off) { return i < 2u ? static_cast<KernelMmio *>(c)->dsi[i].rd32(off) : 0u; }
-void     kWrDsi(void *c, unsigned i, uint32_t off, uint32_t v) { if (i < 2u) static_cast<KernelMmio *>(c)->dsi[i].wr32(off, v); }
+struct DpuMmioGuard {
+    bool active = false;
+    bool pairedExit = false;
+    DpuMmioGuard() {
+        if (&sheng_display_standby_mmio_enter && &sheng_display_standby_mmio_exit) {
+            if (sheng_display_standby_mmio_enter()) {
+                if (&sheng_display_standby_clocks_gated && sheng_display_standby_clocks_gated()) {
+                    sheng_display_standby_mmio_exit();
+                } else {
+                    active = true;
+                    pairedExit = true;
+                }
+            }
+        } else if (!(&sheng_display_standby_clocks_gated && sheng_display_standby_clocks_gated())) {
+            active = true;
+        }
+    }
+    DpuMmioGuard(const DpuMmioGuard &) = delete;
+    DpuMmioGuard &operator=(const DpuMmioGuard &) = delete;
+    bool entered() const { return active; }
+    ~DpuMmioGuard() {
+        if (pairedExit && &sheng_display_standby_mmio_exit) sheng_display_standby_mmio_exit();
+    }
+};
+
+uint32_t kRdMdss(void *c, uint32_t off) {
+    const DpuMmioGuard g;
+    return g.entered() ? static_cast<KernelMmio *>(c)->mdss.rd32(off) : 0u;
+}
+void kWrMdss(void *c, uint32_t off, uint32_t v) {
+    const DpuMmioGuard g;
+    if (g.entered()) static_cast<KernelMmio *>(c)->mdss.wr32(off, v);
+}
+uint32_t kRdMdp(void *c, uint32_t off) {
+    const DpuMmioGuard g;
+    return g.entered() ? static_cast<KernelMmio *>(c)->mdp.rd32(off) : 0u;
+}
+void kWrMdp(void *c, uint32_t off, uint32_t v) {
+    const DpuMmioGuard g;
+    if (g.entered()) static_cast<KernelMmio *>(c)->mdp.wr32(off, v);
+}
+uint32_t kRdDsi(void *c, unsigned i, uint32_t off) {
+    if (i >= 2u) return 0u;
+    const DpuMmioGuard g;
+    return g.entered() ? static_cast<KernelMmio *>(c)->dsi[i].rd32(off) : 0u;
+}
+void kWrDsi(void *c, unsigned i, uint32_t off, uint32_t v) {
+    if (i >= 2u) return;
+    const DpuMmioGuard g;
+    if (g.entered()) static_cast<KernelMmio *>(c)->dsi[i].wr32(off, v);
+}
 uint64_t kNowAbs(void *) { return mach_absolute_time(); }
 void     kBarrier(void *) { __asm__ volatile("dsb sy" ::: "memory"); }
 

@@ -91,6 +91,7 @@ extern "C" void native_wifi_net_static_init(void) __asm__("__GLOBAL__sub_I_WifiN
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);
 extern "C" void sheng_wifi_awdl_start(const uint8_t mac[6]) __attribute__((weak_import));
 #include "ShengPowerBus.h"
+#include "TouchBoard.h"
 namespace {
 constexpr uint64_t kGcc = 0x100000, kTlmm = 0xf100000, kParf = 0x1c00000, kDbi = 0x60000000, kPhy = 0x1c06000, kTcsrClkref = 0x1fd5000;
 constexpr uint64_t kAtu = 0x60001000, kConfig = 0x60100000;
@@ -1602,8 +1603,10 @@ void bringUp(Window &gcc, Window &tlmm) {
     waitClear(&g[kAuxRcg / 4], 1u, 100);
     waitClear(&g[kRchngRcg / 4], 1u, 100);
     g[kPipeMux / 4] = (g[kPipeMux / 4] & ~3u) | 2u;
-    g[kVote8 / 4] |= kVote8Bits;
-    g[kVote0 / 4] |= kVote0Bits;
+    if (!sheng_qup_vote(&g[kVote8 / 4], kVote8Bits) || !sheng_qup_vote(&g[kVote0 / 4], kVote0Bits)) {
+        native_wifi_stats[0] = -12;
+        return;
+    }
     Window clkref = {};
     if (!mapWindow(clkref, kTcsrClkref, 0x1000)) {native_wifi_stats[0] = -12; return;}
     clkref.va[0x100 / 4] |= 1u;

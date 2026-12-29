@@ -159,6 +159,7 @@ extern char boot_progress_ext_wide[2][112];
 struct gpb_result native_gpu_power_result;
 struct NativeAdrenoGmuContextReport native_gpu_gmu_context;
 volatile uint32_t native_gpu_power_stage;
+bool sm8550_gcc_update32(volatile uint32_t *, uint32_t, uint32_t) __attribute__((weak_import));
 }
 
 namespace {
@@ -198,7 +199,20 @@ int wr(void *, unsigned w, uint32_t off, uint32_t value) {
     const bool cc = w == GPB_WIN_GPUCC && (off == GPB_CC_CX_GDSCR || off == GPB_CC_AHB_CLK || off == GPB_CC_SMMU_VOTE_CLK);
     if (w > 4 || !gVa[w] || off >= kLen[w] || (off & 3)) return -1;
     if (!((gcc && mode() >= 2) || (cc && mode() >= 3) || (mode() >= 6 && clockWrite(w, off)))) return -1;
-    *reinterpret_cast<volatile uint32_t *>(gVa[w] + off) = value;
+    auto *reg = reinterpret_cast<volatile uint32_t *>(gVa[w] + off);
+    if (w == GPB_WIN_GCC_VOTE && off == GPB_GCC_PLL_VOTE) {
+        const uint32_t bits = value & GPB_GPLL0_VOTES;
+        if (&sm8550_gcc_update32 != nullptr) {
+            return sm8550_gcc_update32(reg, 0u, bits) ? 0 : -1;
+        }
+#ifdef KERNEL
+        return -1;
+#else
+        __atomic_fetch_or(reg, bits, __ATOMIC_SEQ_CST);
+        return 0;
+#endif
+    }
+    *reg = value;
     __asm__ volatile("dsb sy" ::: "memory");
     return 0;
 }
