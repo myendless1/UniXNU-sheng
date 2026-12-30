@@ -103,6 +103,10 @@ PROTOTYPES = {
 # A macOS fixture carries its own prototypes (the reference labels plus the family hooks it implements).
 PROTOTYPES = abi.get('prototypes', PROTOTYPES)
 by_slot = {slot: name for name, slot in abi['methods'].items()}
+PLANAR_BINDINGS = {'_native_legacy_surface_plane_' + field for field in
+                   ('offset', 'stride', 'width', 'height', 'element', 'size')} | {'_native_legacy_surface_copy_value'}
+HAS_PLANAR_IOSURFACE = all(int(abi['bindings'].get(symbol, '0'), 16) != 0 for symbol in PLANAR_BINDINGS)
+require(HAS_PLANAR_IOSURFACE or PLANAR_BINDINGS.isdisjoint(abi['bindings']), 'Incomplete planar IOSurface bindings')
 PURE_TARGET = int(abi['pure_target'], 16) if 'pure_target' in abi else slots[214][0]
 pure = {i for i, (t, _) in enumerate(slots) if t == PURE_TARGET}
 renames = []
@@ -134,6 +138,7 @@ static constexpr unsigned kLegacyVsyncClients={D['vsync_clients']};
 static constexpr unsigned kRequestRect0={R['rect0']},kRequestRect1={R['rect1']},kRequestMasks={R['masks']},kRequestOptions={R['options']},kRequestDims={R['dims']},kRequestSurfaces={R['surfaces']},kRequestNext={R['next']};
 #define NATIVE_LEGACY_LEAVES(LEAF) {leaves}
 #define NATIVE_LEGACY_DEFAULT_SURFACE 1
+#define NATIVE_LEGACY_HAS_PLANAR_IOSURFACE {int(HAS_PLANAR_IOSURFACE)}
 #define NATIVE_LEGACY_CANCEL_SWAPS 1
 {PROTECTION_DEFINE}{MACOS_CONSTANTS}static constexpr unsigned kLegacyDefaultSurface={D['default_surface']};
 {''.join(renames)}class IOMobileFramebufferLegacy : public IOService {{
@@ -273,26 +278,7 @@ require(pure <= set(owned), 'Every original abstract slot is implemented by the 
 undefined = {n for n, _, k in symbols if k == 1 and 'IOMobileFramebufferLegacy' in n}
 require(undefined <= set(bindings), 'Every original-class import is bound: ' + ', '.join(sorted(undefined - set(bindings))))
 
-asm = OUT / 'original-bindings.S'
-# Absolute symbols get no fixup: a pointer to one is neither signed nor moved. Every original function is therefore reached through
-# an owned stub in kernel text (the vtable signs and moves it like any native code), whose branch lands on the original. Data
-# symbols are reached through GOT entries, which keep their absolute value.
-DATA = {'__ZN25IOMobileFramebufferLegacy10gMetaClassE', '__ZTV25IOMobileFramebufferLegacy'}
-text, addresses = '.text\n.p2align 2\n', ''
-for name, va in sorted(bindings.items()):
-    target = f'{va:#x}'
-    if name in DATA:
-        # Reached through GOT entries: plain pointers that the emitter does not move.
-        addresses += f'.globl {name}\n.set {name}, {va:#x}\n'
-    else:
-        # The absolute target lives in the other object, so the branch stays a relocation the linker resolves.
-        addresses += f'.globl {name}.original\n.set {name}.original, {target}\n'
-        text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
-asm.write_text(text)
-(OUT / 'original-addresses.S').write_text(addresses)
 sdk = run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
-run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
 llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
 late = OUT / 'NativeLegacyDisplay.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_NativeLegacyDisplay.cpp', obj, late])
@@ -425,7 +411,20 @@ extern "C" int boot_progress_prepare_scanout(void) {return 1;}
 extern "C" void boot_progress_cancel_scanout(void) {}
 extern "C" void boot_progress_stage(const char *) {}
 extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,unsigned) {return 0;}
-''')
+// Backlight is owned by AppleARMBacklight on sheng; strong stubs (not weak, which emits chained-fixup imports rejected by XnuPrelink)
+// satisfy GopFramebuffer weak_import hooks on static arm64e kernel links.
+extern "C" IOReturn qcom_dsi_backlight_set_level(int32_t) {return kIOReturnUnsupported;}
+extern "C" IOReturn sheng_backlight_set_level(int32_t) {return kIOReturnUnsupported;}
+extern "C" IOReturn qcom_dsi_backlight_set_nits(int32_t) {return kIOReturnUnsupported;}
+''' + ('''// Fixture omits planar IOSurface getters; strong zero/null fallbacks keep static arm64e links free of chained-fixup imports.
+extern "C" uint64_t native_legacy_surface_plane_offset(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_stride(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_width(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_height(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_element(OSObject *,uint32_t) {return 0;}
+extern "C" uint64_t native_legacy_surface_plane_size(OSObject *,uint32_t) {return 0;}
+extern "C" OSObject *native_legacy_surface_copy_value(OSObject *,const char *,uint32_t *) {return nullptr;}
+''' if not HAS_PLANAR_IOSURFACE else ''))
 compile_cpp(support, OUT / 'LegacyDisplaySupport27.o')
 # The keystore state service (AppleKeyStoreState) and its probe, unchanged from iPadOS 17.
 keystore_source = ROOT / 'kits/sheng/KeyStoreProbe.cpp'
@@ -684,6 +683,10 @@ USE_UPSTREAM_QCOM_DEVAUTH = False
 board_objects = []
 audio_extra = ('-DSHENG_NATIVE_IOA2_AUDIO=1', '-I', str(IOA2 / 'include')) if USE_NATIVE_IOA2_AUDIO else ()
 dpu9_extra = ('-I', str(ROOT / 'drivers/GopFramebuffer'), '-I', str(ROOT / 'kits/Sm8550Platform'))
+# Scope the split-panel video latch to this board object and the reviewed
+# macOS fixture. Additional cursor and store capabilities need matching GOP headers.
+if MACOS and BUILD in ('26C5035r', '26C62') and HAS_PLANAR_IOSURFACE:
+    dpu9_extra += ('-DSHENG_DPU_PHYSICAL_DISPLAY=1',)
 for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ()), ('BoardClock', ()), ('GpuMemoryPool', ()), ('WifiProbe', ('-I', str(WIFI / 'include'))),
                     ('WifiAwdl', ('-I', str(WIFI / 'include'))),
                     *([('BluetoothProbe', ('-I', str(BLUETOOTH / 'include'), '-I', str(ROOT / 'kits/Sm8550Platform')))] if USE_BLUETOOTH else []),
@@ -1145,8 +1148,8 @@ if MACOS:
             ext_owned.append(i)
         elif '25IOMobileFramebufferLegacy' in name:
             require(i not in pure, f'{ext_vt}: unresolved abstract target at slot {i}')
-            require(bindings.get(name) == slots[i][0] + slide,
-                    f'{ext_vt} slot {i} ({name}) bound in original-bindings.S')
+            require(bindings.setdefault(name, slots[i][0] + slide) == slots[i][0] + slide,
+                    f'{ext_vt} slot {i} ({name}) one original address per name')
         else:
             require(i < BASE and slots[i][0] not in legacy_family,
                     f'{ext_vt} slot {i} ({name}) inherited unchanged by original family')
@@ -1159,6 +1162,27 @@ if MACOS:
          '--globalize-symbol=__GLOBAL__sub_I_ShengExternalDisplay.cpp', ext_obj, ext_late])
     input_objects.append(ext_late)
     print(f'ExternalDisplay: {len(ext_owned)} owned, {ext_vt} matches all {len(slots)} original diversities')
+# Emit shared IOMobileFramebufferLegacy stubs after scanning all subclasses (NativeLegacyDisplay and ShengExternalDisplay)
+# so any non-pure base slot overridden by one subclass and inherited by another (e.g. setProperties) is bound.
+asm = OUT / 'original-bindings.S'
+# Absolute symbols get no fixup: a pointer to one is neither signed nor moved. Every original function is therefore reached through
+# an owned stub in kernel text (the vtable signs and moves it like any native code), whose branch lands on the original. Data
+# symbols are reached through GOT entries, which keep their absolute value.
+DATA = {'__ZN25IOMobileFramebufferLegacy10gMetaClassE', '__ZTV25IOMobileFramebufferLegacy'}
+text, addresses = '.text\n.p2align 2\n', ''
+for name, va in sorted(bindings.items()):
+    target = f'{va:#x}'
+    if name in DATA:
+        # Reached through GOT entries: plain pointers that the emitter does not move.
+        addresses += f'.globl {name}\n.set {name}, {va:#x}\n'
+    else:
+        # The absolute target lives in the other object, so the branch stays a relocation the linker resolves.
+        addresses += f'.globl {name}.original\n.set {name}.original, {target}\n'
+        text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+asm.write_text(text)
+(OUT / 'original-addresses.S').write_text(addresses)
+run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT / 'original-bindings.o'])
+run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
 print(f'Board drivers: {len(board_objects)} objects')
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
