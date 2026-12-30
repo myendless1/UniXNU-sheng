@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Stage PiPiGaui/NativeHexagon userland & Hexagon v73 HTP binaries for the macOS Data addon."""
+"""Stage PiPiGaui/NativeHexagon userland, Hexagon v73 HTP binary, and launchd daemon for the macOS Data addon."""
 import argparse
 import json
 import os
+import plistlib
 import shutil
 from pathlib import Path
 
@@ -14,8 +15,6 @@ BIN_FILES = (
     'out/ane-userspace/baldur-ane-compare',
     'out/cdsp-userspace/cdsp-smoke',
     'out/cdsp-userspace/htp-smoke',
-)
-LIB_FILES = (
     'out/cdsp-userspace/libcdsprpc.dylib',
 )
 HTP_V73_FILES = (
@@ -36,6 +35,31 @@ def stage_group(src_root: Path, rel_paths: tuple[str, ...], dst_dir: Path) -> bo
     return copied
 
 
+def write_daemon_plist(out: Path) -> None:
+    daemons_dir = out / 'Library/LaunchDaemons'
+    daemons_dir.mkdir(parents=True, exist_ok=True)
+    plist_path = daemons_dir / 'com.baldur.aned.plist'
+    plist_data = {
+        'Label': 'com.baldur.aned',
+        'ProgramArguments': [
+            '/Library/UniXNU/baldur-aned',
+            '--enable-services',
+            '--idle-release', '5.0',
+            '--quiet',
+        ],
+        'EnvironmentVariables': {
+            'NATIVE_HEXAGON_DIR': '/Library/UniXNU/hexagon',
+            'NATIVE_HEXAGON_LIBCDSPRPC': '/Library/UniXNU/libcdsprpc.dylib',
+        },
+        'RunAtLoad': True,
+        'KeepAlive': {'SuccessfulExit': False},
+        'ThrottleInterval': 10,
+        'StandardErrorPath': '/var/log/baldur-aned.log',
+    }
+    plist_path.write_bytes(plistlib.dumps(plist_data, fmt=plistlib.FMT_XML))
+    os.chmod(plist_path, 0o644)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, help='runtime addon tool output directory')
@@ -48,12 +72,13 @@ def main() -> int:
     directories: dict[str, str] = {}
 
     if nh_dir.is_dir():
-        if stage_group(nh_dir, BIN_FILES, out / 'usr/local/bin'):
-            directories['usr/local/bin'] = 'usr/local/bin'
-        if stage_group(nh_dir, LIB_FILES, out / 'usr/local/lib'):
-            directories['usr/local/lib'] = 'usr/local/lib'
-        if stage_group(nh_dir, HTP_V73_FILES, out / 'usr/local/lib/hexagon/v73'):
-            directories['usr/local/lib/hexagon/v73'] = 'usr/local/lib/hexagon/v73'
+        staged_unixnu = stage_group(nh_dir, BIN_FILES, out / 'Library/UniXNU')
+        staged_htp = stage_group(nh_dir, HTP_V73_FILES, out / 'Library/UniXNU/hexagon/v73')
+        if staged_unixnu or staged_htp:
+            directories['Library/UniXNU'] = 'Library/UniXNU'
+        if (out / 'Library/UniXNU/baldur-aned').is_file():
+            write_daemon_plist(out)
+            directories['Library/LaunchDaemons'] = 'Library/LaunchDaemons'
         print(f'Staged NativeHexagon from {nh_dir}: {sorted(directories.keys())}')
     else:
         print(f'NativeHexagon not found at {nh_dir}; skipping NPU userland staging')
