@@ -1,0 +1,15 @@
+{
+ "kernelcache_sha256": "7e467fe71f477b9ccdb9aa6381f0531cf604d407d7df9cbdf69d4e95937b109e",
+ "collection_slide": "0x1f000000000",
+ "kext": "com.apple.driver.AppleCredentialManager",
+ "bindings": {
+  "_ACMKernContextCreateWithExternalForm": "0xfffffe00090640b0",
+  "_ACMKernContextDelete": "0xfffffe0009064190",
+  "_ACMKernCredentialCreate": "0xfffffe00090649d8",
+  "_ACMKernCredentialDelete": "0xfffffe0009064a90",
+  "_LibCall_ACMCredentialSetProperty": "0xfffffe000905d3f0",
+  "_LibCall_ACMContexAddCredentialWithScope": "0xfffffe000905be80",
+  "_ProcessRawCommand": "0xfffffe0008ff5ff0",
+  "_Env_SetVariable": "0xfffffe0009020260"
+ }
+}

@@ -1122,6 +1122,12 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
      IRIS_OUT / 'VtParavirt.o', IRIS_OUT / 'VtParavirt.late.o'])
 input_objects += [IRIS_OUT / 'VideoProbe.o', IRIS_OUT / 'VideoToolboxProbe.o', IRIS_OUT / 'IrisMedia.o', IRIS_OUT / 'VtHost.o',
                   IRIS_OUT / 'VtParavirt.late.o']
+if MACOS and (IRIS / 'kernel/AppleVideo.cpp').is_file():
+    compile_cpp(IRIS / 'kernel/AppleVideo.cpp', IRIS_OUT / 'AppleVideo.o', iris_flags + ('-Os',))
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_AppleVideo.cpp',
+         IRIS_OUT / 'AppleVideo.o', IRIS_OUT / 'AppleVideo.late.o'])
+    input_objects.append(IRIS_OUT / 'AppleVideo.late.o')
+    print('Video: native AppleAVD and AppleAVE2Driver bridge (AppleVideo.late.o)')
 print('Video: the iris decoder device and the VideoToolbox host')
 CAM = Path(os.environ.get('QCOM_CAMERA_DIR') or
            (ROOT / 'drivers/QcomCamera' if (ROOT / 'drivers/QcomCamera').is_dir() else DEVICE / 'drivers/QcomCamera'))

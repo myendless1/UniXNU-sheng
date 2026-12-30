@@ -1323,6 +1323,8 @@
   "__ZN17IOHIDEventService10handleStopEP9IOService": "0xfffffe000ab61d78",
   "__ZN17IOHIDEventService19setSystemPropertiesEP12OSDictionary": "0xfffffe000ab60e20",
   "__ZN17IOHIDEventService13dispatchEventEP10IOHIDEventj": "0xfffffe000ab63c48",
-  "__ZN10IOHIDEvent23ambientLightSensorEventEyjjjjjj": "0xfffffe000ab6f638"
+  "__ZN10IOHIDEvent23ambientLightSensorEventEyjjjjjj": "0xfffffe000ab6f638",
+  "__ZN10IOHIDEvent14setDoubleValueEjdj": "0xfffffe000ab785f4",
+  "__ZN10IOHIDEvent23ambientLightSensorEventEyjhdddj": "0xfffffe000ab6f740"
  }
 }

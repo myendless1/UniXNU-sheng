@@ -1956,7 +1956,6 @@
   "collectCompletionReports": 462,
   "applyStateRequest": 479,
   "create_default_fb_surface": 420,
-  "cancelSwapsAfterTimeout": 470,
   "protectionBits": 367,
   "setNotifyTagMaskGated": 318,
   "factoryPortal": 361,
@@ -1970,7 +1969,12 @@
   "setColorRemapMode": 312,
   "getColorRemapMode": 313,
   "swapSetColorMatrix": 343,
-  "finfoSupportIOSharedQueue": 461
+  "finfoSupportIOSharedQueue": 461,
+  "are_timings_enabled": 470,
+  "clear_up_swap_queue_gated": 471,
+  "getDigitalModeBlock": 333,
+  "getMatrix": 308,
+  "setMatrix": 309
  },
  "leaves": [],
  "prototypes": {
@@ -2000,7 +2004,12 @@
   "setColorRemapMode": "IOReturn setColorRemapMode(uint32_t)",
   "getColorRemapMode": "IOReturn getColorRemapMode(uint32_t *)",
   "swapSetColorMatrix": "IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t)",
-  "finfoSupportIOSharedQueue": "bool finfoSupportIOSharedQueue()"
+  "finfoSupportIOSharedQueue": "bool finfoSupportIOSharedQueue()",
+  "are_timings_enabled": "bool are_timings_enabled() const",
+  "clear_up_swap_queue_gated": "void clear_up_swap_queue_gated()",
+  "getDigitalModeBlock": "IOReturn getDigitalModeBlock(task_t,uint32_t,uint32_t,const uint64_t *,uint32_t,uint8_t *,size_t) const",
+  "getMatrix": "IOReturn getMatrix(uint32_t,void *)",
+  "setMatrix": "IOReturn setMatrix(uint32_t,const void *)"
  },
  "bindings": {
   "__ZN25IOMobileFramebufferLegacyC2EPK11OSMetaClass": "0xfffffe000ac2ee64",
@@ -2029,7 +2038,9 @@
   "_native_legacy_ioav_timing": "0xfffffe000a7f3388",
   "_native_legacy_ioav_timing_colors": "0xfffffe000a7f48cc",
   "_native_legacy_ioav_color": "0xfffffe000a7f26e0",
-  "_native_legacy_hotplug_notify": "0xfffffe000ac39304"
+  "_native_legacy_hotplug_notify": "0xfffffe000ac39304",
+  "__ZN25IOMobileFramebufferLegacy13setPropertiesEP8OSObject": "0xfffffe000ac3649c",
+  "__ZN25IOMobileFramebufferLegacy25clear_up_swap_queue_gatedEv": "0xfffffe000ac3176c"
  },
  "checks": [
   [
@@ -2232,14 +2243,6 @@
    "opaque307_106766",
    "EPv"
   ],
-  "opaque308": [
-   "opaque308_170013",
-   "Ev"
-  ],
-  "opaque309": [
-   "opaque309_261311",
-   "Ev"
-  ],
   "opaque310": [
    "opaque310_109357",
    "Ev"
@@ -2330,10 +2333,6 @@
   ],
   "opaque332": [
    "opaque332_156573",
-   "Ev"
-  ],
-  "opaque333": [
-   "opaque333_112619",
    "Ev"
   ],
   "opaque334": [
@@ -2880,14 +2879,6 @@
    "opaque469_114276",
    "Ev"
   ],
-  "cancelSwapsAfterTimeout": [
-   "opaque470_169538",
-   "Ev"
-  ],
-  "opaque471": [
-   "opaque471_150913",
-   "Ev"
-  ],
   "opaque472": [
    "opaque472_150163",
    "Ev"
@@ -2931,6 +2922,26 @@
   "opaque482": [
    "opaque482_151514",
    "Ev"
+  ],
+  "are_timings_enabled": [
+   "are_timings_enabled",
+   "Ev"
+  ],
+  "clear_up_swap_queue_gated": [
+   "clear_up_swap_queue_gated",
+   "Ev"
+  ],
+  "getDigitalModeBlock": [
+   "opaque333_35712",
+   "EP4taskjjPKyjPhm"
+  ],
+  "getMatrix": [
+   "opaque308_19157",
+   "EjPv"
+  ],
+  "setMatrix": [
+   "opaque309_255734",
+   "EjPKv"
   ]
  },
  "caller_diversity": {},

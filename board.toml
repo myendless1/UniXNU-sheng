@@ -578,6 +578,7 @@ ramdisk_max_bytes = 199229440
 "bluetooth_target" = "macos27-26C62"
 "wifi_bin_prefix" = "bin"
 "firmware_tools" = ["scripts/stage-video-firmware.py", "scripts/stage-devauth-firmware.py"]
+"addon_tools" = ["scripts/build-display-override.py", "scripts/build-native-hexagon.py"]
 
 ["os_overrides"."macos-27.3-26C62"]
 "remove" = [
